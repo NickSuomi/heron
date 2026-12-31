@@ -50,7 +50,7 @@ importers:
     devDependencies:
       '@effect/vitest':
         specifier: 4.0.0
-        version: 4.0.0(effect@4.0.0)(vitest@5.1.2(@types/node@24.13.5)(vite@8.4.4(@types/node@24.13.5)))
+        version: 4.0.0(effect@4.0.0)(vitest@5.2.0-beta.3(@types/node@24.13.5)(vite@8.4.4(@types/node@24.13.5)))
       '@types/node':
         specifier: 24.13.5
         version: 24.13.5
@@ -64,8 +64,8 @@ importers:
         specifier: 8.4.4
         version: 8.4.4(@types/node@24.13.5)
       vitest:
-        specifier: 5.1.2
-        version: 5.1.2(@types/node@24.13.5)(vite@8.4.4(@types/node@24.13.5))
+        specifier: 5.2.0-beta.3
+        version: 5.2.0-beta.3(@types/node@24.13.5)(vite@8.4.4(@types/node@24.13.5))
 
 packages:
 
@@ -492,8 +492,8 @@ packages:
     resolution: {integrity: sha512-UycprH3T6n3jH0k44NHMa7pnFHGu/N05MjojYr+Mc6I7obkoLIJujSWwin1pCvdy/eOxrI/l3uDLQsmcrOb4ug==}
     engines: {node: '>= 20'}
 
-  '@vitest/mocker@5.1.2':
-    resolution: {integrity: sha512-UGc97wUIy0Ji2+9GxzHEJiOhiwkaukgE7VYcUNnjpX3sWnwQ8XogmNXX4WyOukxYgKb8Nh2XFa7KId0ZjpmVhQ==}
+  '@vitest/mocker@5.2.0-beta.3':
+    resolution: {integrity: sha512-29fVUUNAzcjwoe0eSZzkiZbKgIRTGGxVMIVdQB7+caGMZbiZmnYBNOCz1MXibKVVc0NsharNsHl9hDPjIzfvuw==}
     peerDependencies:
       msw: ^2.4.9 || ^3.0.0
       vite: ^6.0.0 || ^7.0.0 || ^8.0.0
@@ -503,8 +503,8 @@ packages:
       vite:
         optional: true
 
-  '@vitest/spy@5.1.2':
-    resolution: {integrity: sha512-PQl0/3+p9GaY71+MHywN6oyHfLhVDD5kcbm7oNRldA2F0ExMU3S8RQdnpteJ9gFAdK5P6KCgE6LqCpUgy57KzA==}
+  '@vitest/spy@5.2.0-beta.3':
+    resolution: {integrity: sha512-2W5d5eEwAfC4iBnJt9P0B7o9itsGUm0raiEnxpMT6DuoyLw44ZZZxxHGbnbNeeIcZUbONkY/Wi7C0XdoQDBX6w==}
 
   '@volar/language-core@2.4.35':
     resolution: {integrity: sha512-mhwxnhBiDawIGKqb6jV2fuE51LdkzqKzfztXKhjpN8KmE1foHa7zi5yRGK/lpFXiXXKgIcUdKC/Jp8ze1g9qZw==}
@@ -760,8 +760,8 @@ packages:
     resolution: {integrity: sha512-Zf5H2Kxt2xjTvbJvP2ZWLEICxA6j+hAmMzIlypy4xcBg1vKVnx89Wy0GbS+kf5cwCVFFzdCFh2XSCFNULS6csw==}
     engines: {node: '>= 0.4'}
 
-  es-module-lexer@2.3.2:
-    resolution: {integrity: sha512-poHGpORABojJJucnV9KbOavETW8lBVnphkW77ER5/BQ5Fz7oXSoCNek7IH3vR5nRjdsEz926ibFYX8KtLQmdyw==}
+  es-module-lexer@3.0.5:
+    resolution: {integrity: sha512-RNq2lKJw53c7z9QRHeiKeA6Ez0oikOqiBGdmxQhKDxEiOX1g5QJR4IoFVwicn8uCZcRWNrXC3NZaJihgK7aEbg==}
 
   es-object-atoms@1.1.2:
     resolution: {integrity: sha512-HWcBoN6NileqtSydK2FqHbS/LoDd2pqrnQHLyJzBj4kOp/ky2MWMN694xOfkK8/SnUsW2DH7EfyVlydKCsm1Zw==}
@@ -1267,20 +1267,20 @@ packages:
       yaml:
         optional: true
 
-  vitest@5.1.2:
-    resolution: {integrity: sha512-VIa2wXV208WraXUbzH+dQUrGcFpPuaiRA8HlhXS8R6/sy9cynw6OMqGj8fmAlH1hot7huTCtWUE14+FdXU3eLw==}
+  vitest@5.2.0-beta.3:
+    resolution: {integrity: sha512-QwHGyfHwjdWTXZSzhbJG6f2HS4UNouPo6jDRY2kREFcu+FBQDV7CkQYEwiyNe4OlJ6auAf0zGfNFTXxryv1Gog==}
     engines: {node: ^22.12.0 || ^24.0.0 || >=26.0.0}
     hasBin: true
     peerDependencies:
       '@edge-runtime/vm': '*'
       '@opentelemetry/api': ^1.9.0
       '@types/node': ^22.0.0 || >=24.0.0
-      '@vitest/browser-playwright': 5.1.2
-      '@vitest/browser-preview': 5.1.2
+      '@vitest/browser-playwright': 5.2.0-beta.3
+      '@vitest/browser-preview': 5.2.0-beta.3
       '@vitest/browser-webdriverio': ^5.0.0-beta.5 || >=5.0.0
-      '@vitest/coverage-istanbul': 5.1.2
-      '@vitest/coverage-v8': 5.1.2
-      '@vitest/ui': 5.1.2
+      '@vitest/coverage-istanbul': 5.2.0-beta.3
+      '@vitest/coverage-v8': 5.2.0-beta.3
+      '@vitest/ui': 5.2.0-beta.3
       happy-dom: '*'
       jsdom: '*'
       vite: ^6.4.0 || ^7.0.0 || ^8.0.0
@@ -1466,10 +1466,10 @@ snapshots:
       - bufferutil
       - utf-8-validate
 
-  '@effect/vitest@4.0.0(effect@4.0.0)(vitest@5.1.2(@types/node@24.13.5)(vite@8.4.4(@types/node@24.13.5)))':
+  '@effect/vitest@4.0.0(effect@4.0.0)(vitest@5.2.0-beta.3(@types/node@24.13.5)(vite@8.4.4(@types/node@24.13.5)))':
     dependencies:
       effect: 4.0.0
-      vitest: 5.1.2(@types/node@24.13.5)(vite@8.4.4(@types/node@24.13.5))
+      vitest: 5.2.0-beta.3(@types/node@24.13.5)(vite@8.4.4(@types/node@24.13.5))
 
   '@hono/node-server@2.1.13(hono@4.13.27)':
     dependencies:
@@ -1666,16 +1666,16 @@ snapshots:
 
   '@vercel/oidc@3.2.0': {}
 
-  '@vitest/mocker@5.1.2(vite@8.4.4(@types/node@24.13.5))':
+  '@vitest/mocker@5.2.0-beta.3(vite@8.4.4(@types/node@24.13.5))':
     dependencies:
       '@jridgewell/trace-mapping': 0.3.31
-      '@vitest/spy': 5.1.2
+      '@vitest/spy': 5.2.0-beta.3
       estree-walker: 3.0.3
       magic-string: 1.4.5
     optionalDependencies:
       vite: 8.4.4(@types/node@24.13.5)
 
-  '@vitest/spy@5.1.2': {}
+  '@vitest/spy@5.2.0-beta.3': {}
 
   '@volar/language-core@2.4.35':
     dependencies:
@@ -1939,7 +1939,7 @@ snapshots:
 
   es-errors@1.3.0: {}
 
-  es-module-lexer@2.3.2: {}
+  es-module-lexer@3.0.5: {}
 
   es-object-atoms@1.1.2:
     dependencies:
@@ -2433,12 +2433,12 @@ snapshots:
       fsevents: 2.3.3
       napi-windows-process-start-time: 0.1.0
 
-  vitest@5.1.2(@types/node@24.13.5)(vite@8.4.4(@types/node@24.13.5)):
+  vitest@5.2.0-beta.3(@types/node@24.13.5)(vite@8.4.4(@types/node@24.13.5)):
     dependencies:
       '@types/chai': 5.2.3
-      '@vitest/mocker': 5.1.2(vite@8.4.4(@types/node@24.13.5))
+      '@vitest/mocker': 5.2.0-beta.3(vite@8.4.4(@types/node@24.13.5))
       chai: 6.3.0
-      es-module-lexer: 2.3.2
+      es-module-lexer: 3.0.5
       expect-type: 1.4.0
       magic-string: 1.4.5
       obug: 3.0.0
