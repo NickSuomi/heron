@@ -9,7 +9,7 @@ if (range === undefined) {
   console.error("usage: check-commit-metadata.ts <from>..<to>")
   process.exit(2)
 }
-const NOREPLY = /^(\d+\+)?[A-Za-z0-9-]+@users\.noreply\.github\.com$|^noreply@github\.com$/
+const NOREPLY = /^(?:(?:\d+\+)?[A-Za-z0-9-]+|\d+\+[A-Za-z0-9-]+\[bot\])@users\.noreply\.github\.com$|^noreply@github\.com$/
 const EMAIL = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g
 const args = range.includes("..") ? ["log", "--format=%H%x00%ae%x00%ce%x00%B%x1e", range] : ["log", "-1", "--format=%H%x00%ae%x00%ce%x00%B%x1e", range]
 const out = execFileSync("git", args, { encoding: "utf8" })

@@ -27,6 +27,25 @@ describe("check-commit-metadata", () => {
     expect(check(repoWith("123+owner@users.noreply.github.com", "fix: something")).status).toBe(0)
   })
 
+  it("passes a commit by a GitHub App noreply address", () => {
+    const result = check(repoWith("367383577+fleet-agents-2[bot]@users.noreply.github.com", "fix: something"))
+    expect(result.stderr).toBe("")
+    expect(result.status).toBe(0)
+  })
+
+  it.each([
+    "123+app[bot]@users.noreply.example.com",
+    "123+app[bot]@users.noreply.github.com.example.com",
+    "extra123+app[bot]@users.noreply.github.com",
+    "app[bot]@users.noreply.github.com"
+  ])("rejects a GitHub App noreply look-alike: %s", (email) => {
+    const result = check(repoWith(email, "fix: something"))
+    expect(result.status).toBe(1)
+    expect(result.stderr).toContain("author email is not a GitHub noreply address")
+    expect(result.stderr).toContain("committer email is not a GitHub noreply address")
+    expect(result.stderr).not.toContain(email)
+  })
+
   it.each([
     ["an author email that is not a GitHub noreply address", "dev@acme.example", "fix: something"],
     ["a Signed-off-by trailer", "123+owner@users.noreply.github.com", "fix: something\n\n> Signed-off-by: Owner <owner@users.noreply.gitlab.example.com>"],
