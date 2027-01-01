@@ -16,7 +16,7 @@ importers:
         version: 0.87.5
       '@effect/platform-node':
         specifier: 4.0.0
-        version: 4.0.0(effect@4.0.0)(redis@6.2.1)
+        version: 4.0.0(effect@4.2.2)(redis@6.2.1)
       '@modelcontextprotocol/sdk':
         specifier: 1.32.3
         version: 1.32.3(zod@4.6.7)
@@ -33,8 +33,8 @@ importers:
         specifier: 7.0.106
         version: 7.0.106(zod@4.6.7)
       effect:
-        specifier: 4.0.0
-        version: 4.0.0
+        specifier: 4.2.2
+        version: 4.2.2
       typescript-5:
         specifier: npm:typescript@5.9.3
         version: typescript@5.9.3
@@ -50,7 +50,7 @@ importers:
     devDependencies:
       '@effect/vitest':
         specifier: 4.0.0
-        version: 4.0.0(effect@4.0.0)(vitest@5.2.0-beta.3(@types/node@24.13.5)(vite@8.4.4(@types/node@24.13.5)))
+        version: 4.0.0(effect@4.2.2)(vitest@5.2.0-beta.3(@types/node@24.13.5)(vite@8.4.4(@types/node@24.13.5)))
       '@types/node':
         specifier: 24.13.5
         version: 24.13.5
@@ -737,8 +737,8 @@ packages:
   ee-first@1.1.1:
     resolution: {integrity: sha512-WMwm9LhRUo+WUaRN+vRuETqG89IgZphVSNkdFgeb6sS/E4OrDIN7t48CAewSHXc6C8lefD8KKfr5vY61brQlow==}
 
-  effect@4.0.0:
-    resolution: {integrity: sha512-ooc1TG5t+FfzgYnFz2ff6BBKyZ7EwBRVXC7c4RhQUAD6/TZ2gTXXMeb4WX7a19ozQo4J73/QW+S00YAIresoMQ==}
+  effect@4.2.2:
+    resolution: {integrity: sha512-iYBilUlMJY+NaRfUTB9XmljxG4Dm/q7NDTo6CP5qocYvB91+3XzcFtJnVxKHqU09HZ509TxPtQegXad6Uqnrpg==}
 
   encodeurl@2.0.3:
     resolution: {integrity: sha512-mIteYONiEfc4xWf2F1WXovh1c8npzS00vNeiUPdwFF+QlVJni+gNvpQltLMQhob8rew/bWWc/bGTuUr0EUGt0w==}
@@ -1447,28 +1447,28 @@ snapshots:
 
   '@effect/language-service@0.87.5': {}
 
-  '@effect/platform-node-shared@4.0.0(effect@4.0.0)':
+  '@effect/platform-node-shared@4.0.0(effect@4.2.2)':
     dependencies:
       '@types/ws': 8.18.1
-      effect: 4.0.0
+      effect: 4.2.2
       ws: 8.23.4
     transitivePeerDependencies:
       - bufferutil
       - utf-8-validate
 
-  '@effect/platform-node@4.0.0(effect@4.0.0)(redis@6.2.1)':
+  '@effect/platform-node@4.0.0(effect@4.2.2)(redis@6.2.1)':
     dependencies:
-      '@effect/platform-node-shared': 4.0.0(effect@4.0.0)
-      effect: 4.0.0
+      '@effect/platform-node-shared': 4.0.0(effect@4.2.2)
+      effect: 4.2.2
       redis: 6.2.1
       undici: 8.14.1
     transitivePeerDependencies:
       - bufferutil
       - utf-8-validate
 
-  '@effect/vitest@4.0.0(effect@4.0.0)(vitest@5.2.0-beta.3(@types/node@24.13.5)(vite@8.4.4(@types/node@24.13.5)))':
+  '@effect/vitest@4.0.0(effect@4.2.2)(vitest@5.2.0-beta.3(@types/node@24.13.5)(vite@8.4.4(@types/node@24.13.5)))':
     dependencies:
-      effect: 4.0.0
+      effect: 4.2.2
       vitest: 5.2.0-beta.3(@types/node@24.13.5)(vite@8.4.4(@types/node@24.13.5))
 
   '@hono/node-server@2.1.13(hono@4.13.27)':
@@ -1927,7 +1927,7 @@ snapshots:
 
   ee-first@1.1.1: {}
 
-  effect@4.0.0: {}
+  effect@4.2.2: {}
 
   encodeurl@2.0.3: {}
 
