@@ -57,7 +57,7 @@
     "@types/node": "24.13.5",
     "markdown-it": "15.1.0",
     "typescript": "7.0.2",
-    "vite": "8.4.4",
+    "vite": "8.4.6",
     "vitest": "5.2.0-beta.3"
   }
 }
