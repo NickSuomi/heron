@@ -38,7 +38,7 @@
     "postinstall": "node scripts/install-gitleaks.ts && node scripts/install-osv-scanner.ts"
   },
   "dependencies": {
-    "@ast-grep/cli": "0.45.3",
+    "@ast-grep/cli": "0.51.4",
     "@effect/language-service": "0.87.5",
     "@effect/platform-node": "4.0.0",
     "@modelcontextprotocol/sdk": "1.32.3",
