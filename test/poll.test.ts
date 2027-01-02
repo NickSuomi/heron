@@ -105,6 +105,25 @@ describe("heron poll", () => {
       expect(reply).toContain("Codex ended without completing the turn")
     }))
 
+  it.effect("reports the refused Codex prompt when the fallback returns an invalid answer", () =>
+    Effect.gen(function*() {
+      const configured = configOf({ ...baseConfig, profiles: { ...baseConfig.profiles, deep: { harness: "beta", model: "codex-model", effort: "high", fallback: "quick" } } })
+      const forge = fakeForge({ head: sha("a"), changes: [change("src/app.ts")] })
+      forge.state.commandNotes = [commandNote(301, "@heron what does this do?")]
+      const seen: Array<HarnessRequest> = []
+      const lines = yield* poll(forge, {
+        answerer: (request) => request.slot.profile.harness === "beta"
+          ? new HarnessError({ kind: "input-too-large", detail: "codex exited 1: input_too_large" })
+          : { answer: 42 }
+      }, { config: configured, onRun: (r) => seen.push(r) })
+      expect(lines[0]?.failed).toBe(true)
+      expect(seen.map((r) => r.slot.profile.harness)).toEqual(["beta", "alpha"])
+      const reply = repliesIn(forge, "c301")[0]
+      expect(reply).toContain("the answer did not match its schema")
+      expect(reply).toContain("Before this fallback")
+      expect(reply).toContain("codex exited 1")
+    }))
+
   it.effect("does not retry a question whose returned answer violates its schema", () =>
     Effect.gen(function*() {
       const configured = configOf({ ...baseConfig, profiles: { ...baseConfig.profiles, deep: { ...baseConfig.profiles.deep, fallback: "other" } } })

@@ -43,9 +43,12 @@ const gated: Record<string, Script> = {
 }
 
 describe("reviewOnce", () => {
-  it.effect("fits the actual Codex and Claude payloads separately when the fallback adds native tool instructions", () =>
+  it.effect.each([
+    { ending: "incomplete-turn", fixture: "codex-partial-warning.synthetic.jsonl", detail: "see the job log for the cause" },
+    { ending: "input-too-large", fixture: "codex-input-too-large.synthetic.jsonl", detail: "input_too_large" }
+  ])("fits each program's payload separately when Codex ends with $ending", ({ ending, fixture, detail }) =>
     Effect.gen(function*() {
-      const codex = fakeCli(cliRepo.root, "codex-partial-warning.synthetic.jsonl", 1)
+      const codex = fakeCli(cliRepo.root, fixture, 1)
       const claude = fakeCli(cliRepo.root, "claude-review-success.synthetic.jsonl")
       const configured = configOf({ ...baseConfig,
         harnesses: { alpha: { kind: "claude-cli", concurrency: 1, command: claude.bin }, beta: { kind: "codex-cli", concurrency: 1, command: codex.bin } },
@@ -70,10 +73,10 @@ describe("reviewOnce", () => {
       expect(systemPrompt.length + backup.stdin.length).toBeLessThanOrEqual(900_000)
       expect(backup.stdin).toContain('path "README.md"')
       expect(result.review.sessions.map((session) => [session.failure, session.patchCoverage])).toEqual([
-        ["incomplete-turn", undefined],
+        [ending, undefined],
         ["missing-diff-pages", [{ path: "README.md", characters: diff.length, fetched: false }]]
       ])
-      expect(result.body).toContain("Codex ended without completing the turn")
+      expect(result.review.outcome).toMatchObject({ kind: "incomplete", reason: expect.stringContaining(`codex exited 1: ${detail}`) })
     }))
 
   it.effect("reports omitted names that differ only by whitespace as distinct paths", () =>
@@ -198,7 +201,9 @@ describe("reviewOnce", () => {
   for (const [fixture, failure] of [
     ["codex-noauth.jsonl", "auth"],
     ["codex-partial-connection-refused.synthetic.jsonl", "vendor"],
-    ["codex-partial-warning.synthetic.jsonl", "incomplete-turn"]
+    ["codex-partial-warning.synthetic.jsonl", "incomplete-turn"],
+    ["codex-incomplete-stderr.synthetic.jsonl", "incomplete-turn"],
+    ["codex-input-too-large.synthetic.jsonl", "input-too-large"]
   ] as const) {
     it.effect(`completes and reports a Claude fallback after the real Codex adapter reads ${fixture}`, () => Effect.gen(function*() {
       const codex = fakeCli(cliRepo.root, fixture, 1)
@@ -208,13 +213,20 @@ describe("reviewOnce", () => {
         profiles: { ...baseConfig.profiles, quick: { harness: "beta", model: "codex-model", effort: "high", fallback: "deep" } } })
       const forge = fakeForge({ head: sha("a"), changes: [change("README.md")] })
       const { CLAUDE_CODE_OAUTH_TOKEN: _subscription, ...apiEnv } = jobEnv
-      const harness = makeHarness(configured.harnesses, { env: { ...apiEnv, ANTHROPIC_API_KEY: "synthetic-api-key" }, mcpLauncher: { command: "/opt/node", args: ["/opt/heron", "mcp-source"] } })
+      const harness = makeHarness(configured.harnesses, { env: { ...apiEnv, ANTHROPIC_API_KEY: "synthetic-api-key", CODEX_API_KEY: "synthetic-codex-credential" }, mcpLauncher: { command: "/opt/node", args: ["/opt/heron", "mcp-source"] } })
       const result = yield* reviewOnce(configured, { ref, triggeredBy: trigger, publish: false, full: false }).pipe(Effect.provide(Layer.mergeAll(forge.layer, Layer.succeed(Harness)(harness))))
       expect(result.review.verdict).toBe("PASS")
       expect(result.review.sessions.map((s) => [s.slot.profile.name, s.slot.profile.harness, s.failure])).toEqual([["quick", "beta", failure], ["deep", "alpha", null]])
       expect(result.body).toContain("claude\\-\u2060fallback (alpha)")
       expect(result.body).toContain("fell back from quick")
       expect(result.body).toContain("240 / 30 | $0.0200")
+      if (fixture === "codex-input-too-large.synthetic.jsonl") expect(result.body).toContain("input\\_\u2060too\\_\u2060large")
+      if (fixture === "codex-incomplete-stderr.synthetic.jsonl") {
+        expect(result.body).toContain("codex exited 1")
+        expect(result.body).toContain("see the job log for the cause")
+        expect(result.body).not.toContain("last diagnostic")
+        expect(result.body).not.toMatch(/synthetic.*codex.*credential|heron.*home|codex.*home|proxy\.invalid/)
+      }
     }))
   }
 
@@ -234,8 +246,39 @@ describe("reviewOnce", () => {
         ["quick", "incomplete-turn"], ["deep", "incomplete-turn"]
       ])
       expect(result.review.outcome).toEqual({ kind: "incomplete", session: "reviewer",
-        reason: "incomplete-turn: Codex ended without completing the turn. Before this fallback, profile quick on harness beta failed with incomplete-turn: Codex ended without completing the turn" })
+        reason: expect.stringMatching(/codex exited 0.*Before this fallback.*codex exited 1/) })
       expect(result.body).toContain("fell back from quick")
+    }))
+
+  it.effect("reports the prompt rejection without retrying another profile on the same Codex program", () =>
+    Effect.gen(function*() {
+      const codex = fakeCli(cliRepo.root, "codex-input-too-large.synthetic.jsonl", 1)
+      const configured = configOf({ ...baseConfig,
+        harnesses: { alpha: { kind: "codex-cli", concurrency: 1, command: codex.bin }, beta: { kind: "codex-cli", concurrency: 1, command: codex.bin } },
+        profiles: { ...baseConfig.profiles, quick: { harness: "beta", model: "codex-model", effort: "high", fallback: "deep" } } })
+      const forge = fakeForge({ head: sha("a"), changes: [change("README.md")] })
+      const harness = makeHarness(configured.harnesses, { env: jobEnv })
+      const result = yield* reviewOnce(configured, { ref, triggeredBy: trigger, publish: false, full: false }).pipe(
+        Effect.provide(Layer.mergeAll(forge.layer, Layer.succeed(Harness)(harness))))
+      expect(result.review.verdict).toBe("BLOCKED")
+      expect(result.review.sessions.map((session) => [session.slot.profile.name, session.failure])).toEqual([["quick", "input-too-large"]])
+      expect(result.body).toContain("input\\_\u2060too\\_\u2060large")
+      expect(result.body).toContain("codex exited 1")
+    }))
+
+  it.effect("retries a Codex sign-in failure on another Codex profile when the error only mentions the refusal code", () =>
+    Effect.gen(function*() {
+      const codex = fakeCli(cliRepo.root, "codex-auth-mentions-input-too-large.synthetic.jsonl", 1)
+      const configured = configOf({ ...baseConfig,
+        harnesses: { alpha: { kind: "codex-cli", concurrency: 1, command: codex.bin }, beta: { kind: "codex-cli", concurrency: 1, command: codex.bin } },
+        profiles: { ...baseConfig.profiles, quick: { harness: "beta", model: "codex-model", effort: "high", fallback: "deep" } } })
+      const forge = fakeForge({ head: sha("a"), changes: [change("README.md")] })
+      const harness = makeHarness(configured.harnesses, { env: jobEnv })
+      const result = yield* reviewOnce(configured, { ref, triggeredBy: trigger, publish: false, full: false }).pipe(
+        Effect.provide(Layer.mergeAll(forge.layer, Layer.succeed(Harness)(harness))))
+      expect(result.review.sessions.map((session) => [session.slot.profile.name, session.failure])).toEqual([["quick", "auth"], ["deep", "auth"]])
+      expect(result.body).toContain("codex exited 1\\:\u2060 sign\\-\u2060in failed")
+      expect(result.body).not.toContain("unauthorized")
     }))
 
   it.effect("names the silent exit if the fallback returns invalid review output", () =>
@@ -252,14 +295,16 @@ describe("reviewOnce", () => {
         reason: expect.stringMatching(/^output did not match its schema:[\s\S]*Codex ended without completing the turn$/) })
     }))
 
-  it.effect("limits a fallback after a silent Codex exit to the original session budget", () =>
+  it.effect("reports the signal when a fallback reaches the original session limit", () =>
     Effect.gen(function*() {
       const configured = { ...fallbackConfig(), limits: { maxTurns: null, sessionTimeoutSeconds: 10 } }
       const forge = fakeForge({ head: sha("a"), changes: [change("README.md")] })
       const seen: Array<string> = []
       const harness = Layer.succeed(Harness)({ run: (request) => Effect.gen(function*() {
         seen.push(request.slot.profile.name)
-        yield* Effect.sleep("6 seconds")
+        yield* Effect.sleep("6 seconds").pipe(
+          Effect.onInterrupt(() => Effect.sync(() => request.onProcessSignal?.("SIGKILL")))
+        )
         if (request.slot.profile.name === "quick") {
           return yield* new HarnessError({ kind: "incomplete-turn", detail: "Codex ended without completing the turn" })
         }
@@ -272,7 +317,7 @@ describe("reviewOnce", () => {
       const result = yield* Fiber.join(fiber)
       expect(seen).toEqual(["quick", "deep"])
       expect(result.review.verdict).toBe("BLOCKED")
-      expect(result.review.outcome).toMatchObject({ kind: "incomplete", reason: expect.stringMatching(/^timeout: .*Codex ended without completing the turn$/) })
+      expect(result.review.outcome).toMatchObject({ kind: "incomplete", reason: expect.stringMatching(/^timeout: no result within the shared 10s session limit \(process ended with SIGKILL\).*Codex ended without completing the turn$/) })
       expect(result.review.sessions.map((session) => [session.durationMs, session.failure])).toEqual([[6000, "incomplete-turn"], [4000, "timeout"]])
       expect(result.body).toContain("fell back from quick")
     }))

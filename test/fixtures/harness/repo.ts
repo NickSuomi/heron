@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process"
 import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { dirname, join } from "node:path"
+import { dirname, join, resolve } from "node:path"
 import type { Sha } from "../../../src/domain.ts"
 import type { SourceCheckout } from "../../../src/ports.ts"
 
@@ -104,14 +104,14 @@ export interface Captured {
  * `mcpList` fixture (Codex's `mcp list --json`) or an empty list. Each fake is a copy of fake-cli.ts in its own
  * directory, with its settings beside it.
  */
-export const fakeCli = (root: string, fixture: string, code: number | "hang" = 0, mcpList: string | null = null, hangOutput: string | null = null) => {
+export const fakeCli = (root: string, fixture: string, code: number | "hang" | "SIGTERM" = 0, mcpList: string | null = null, hangOutput: string | null = null) => {
   const dir = join(root, `fake-${Math.random().toString(36).slice(2)}`)
   mkdirSync(dir)
   const capture = join(dir, "capture.json")
   const bin = join(dir, "fake-cli.ts")
   copyFileSync(join(import.meta.dirname, "fake-cli.ts"), bin)
   chmodSync(bin, 0o755)
-  const settings = { capture, fixture: join(import.meta.dirname, fixture), code, mcpList: mcpList === null ? null : join(import.meta.dirname, mcpList), hangOutput }
+  const settings = { capture, fixture: resolve(import.meta.dirname, fixture), code, mcpList: mcpList === null ? null : join(import.meta.dirname, mcpList), hangOutput }
   writeFileSync(join(dir, "fake-cli.json"), JSON.stringify(settings))
   return { bin, capture }
 }

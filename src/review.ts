@@ -52,7 +52,7 @@ import {
 import { Forge, Harness, HarnessError, Memory, type Noteable, type SourceCheckout } from "./ports.ts"
 import { earlierText, findingsText, instructionsFor, preparePrompt, reviewPacket } from "./prompt.ts"
 import { renderCleared, renderReport, renderThread } from "./report.ts"
-import { runSession } from "./session.ts"
+import { runSession, sharesFallbackDeadline } from "./session.ts"
 
 export class NotAdmitted extends Schema.TaggedError<NotAdmitted>()("NotAdmitted", {
   triggeredBy: Schema.NullOr(Schema.Number)
@@ -132,7 +132,7 @@ const execute = Effect.fn("execute")(function*(
         maxTurns: config.limits.maxTurns,
         timeout: config.limits.sessionTimeoutSeconds === null ? null : Duration.seconds(config.limits.sessionTimeoutSeconds)
       }, (actual, fallback) => Effect.suspend(() => {
-        const withPrimaryFailure = (reason: string) => fallback?.kind === "incomplete-turn"
+        const withPrimaryFailure = (reason: string) => fallback !== undefined && sharesFallbackDeadline(fallback.kind)
           ? `${reason}. Before this fallback, profile ${fallback.profile} failed with ${fallback.kind}: ${fallback.detail}`
           : reason
         const prepared = preparePrompt(promptOverhead(config.harnesses[actual.slot.profile.harness]!.kind, actual), packet, sections, requireAll)
@@ -181,12 +181,13 @@ const execute = Effect.fn("execute")(function*(
             })
           })))
         }))
-      }), permits).pipe(Effect.mapError((error) => {
+      }), config.harnesses, permits).pipe(Effect.mapError((error) => {
         if (error instanceof SessionFailed) return error
         if (error.kind === "timeout") {
           // The shared deadline interrupts a running fallback before returning the timeout.
           const index = sessions.findIndex((session) =>
-            session.slot.id === slot.id && session.fallback?.kind === "incomplete-turn" && session.failure === "interrupted")
+            session.slot.id === slot.id && session.fallback !== undefined &&
+            sharesFallbackDeadline(session.fallback.kind) && session.failure === "interrupted")
           if (index >= 0) sessions[index] = { ...sessions[index]!, failure: "timeout" }
         }
         return new SessionFailed({ session: slot.id, reason: error.message })

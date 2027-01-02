@@ -66,6 +66,6 @@ describe("session timeout", () => {
         yield* Effect.sleep(50)
         survivors = pids.filter(alive)
       }
-      expect([error.kind, error.detail, pids.length, survivors]).toEqual(["timeout", "no result within 1s", 2, []])
+      expect([error.kind, error.detail, pids.length, survivors]).toEqual(["timeout", "no result within 1s (process ended with SIGKILL)", 2, []])
     }))
 })

@@ -8,7 +8,7 @@ import { join } from "node:path"
 interface Settings {
   readonly capture: string
   readonly fixture: string
-  readonly code: number | "hang"
+  readonly code: number | "hang" | "SIGTERM"
   readonly mcpList: string | null
   readonly hangOutput: string | null
 }
@@ -34,6 +34,7 @@ if (argv[0] === "mcp" && argv[1] === "list") {
   } else {
     process.stdout.write(readFileSync(fixture, "utf8"))
     if (existsSync(`${fixture}.stderr`)) process.stderr.write(readFileSync(`${fixture}.stderr`, "utf8"))
-    process.exitCode = code
+    if (code === "SIGTERM") process.kill(process.pid, code)
+    else process.exitCode = code
   }
 }

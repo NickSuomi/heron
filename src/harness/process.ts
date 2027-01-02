@@ -4,7 +4,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { Effect } from "effect"
 import type { Env } from "../config.ts"
-import { HarnessError } from "../ports.ts"
+import { HarnessError, type HarnessRequest } from "../ports.ts"
 
 /** Proxy and TLS variables a vendor CLI needs behind a corporate proxy; nothing else is inherited. */
 const NETWORK_VARS = ["HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy", "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "SSL_CERT_DIR"]
@@ -20,11 +20,14 @@ export const childEnv = (env: Env, names: ReadonlyArray<string>): Record<string,
 }
 
 /** Every secret value in the allowlisted env, for scrubbing vendor text before it lands in a HarnessError. */
-export const redactor = (env: Record<string, string>, secretNames: ReadonlyArray<string>) => (text: string): string =>
-  secretNames.reduce((t, name) => {
-    const v = env[name]
-    return v === undefined || v.length < 8 ? t : t.split(v).join("[redacted]")
-  }, text)
+export const redactor = (env: Env, secretNames: ReadonlyArray<string>, minLength = 8): ((text: string) => string) => {
+  const values = [...new Set(secretNames.map((name) => env[name]).filter((value): value is string =>
+    value !== undefined && value.length >= minLength))]
+  if (values.length === 0) return (text) => text
+  const pattern = new RegExp(values.sort((a, b) => b.length - a.length).map((value) =>
+    value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|"), "g")
+  return (text) => text.replace(pattern, "[redacted]")
+}
 
 export const clip = (text: string, max = 400) => (text.length > max ? `${text.slice(0, max)}...` : text)
 
@@ -37,7 +40,10 @@ export const tempDir = Effect.acquireRelease(
 export interface ProcessOutput {
   readonly stdout: string
   readonly stderr: string
+  /** Trailing stderr, when requested. A line cut by the capture limit is discarded. */
+  readonly stderrTail?: string
   readonly code: number | null
+  readonly signal: NodeJS.Signals | null
 }
 
 export interface ProcessRun extends ProcessOutput {
@@ -52,6 +58,8 @@ export interface ProcessSpec {
   readonly env: Record<string, string>
   readonly cwd: string
   readonly stdin: string
+  readonly keepStderrTail?: boolean
+  readonly onProcessSignal?: HarnessRequest["onProcessSignal"]
 }
 
 const STDERR_CAP = 16 * 1024
@@ -60,7 +68,7 @@ const STDERR_CAP = 16 * 1024
  * Runs a vendor CLI to completion. The child leads its own process group, so interruption (the session timeout in
  * `makeHarness`) kills it together with the MCP server it started.
  */
-export const runProcess = (spec: ProcessSpec, onStdout?: (chunk: string) => void) =>
+export const runProcess = (spec: ProcessSpec, onStdout?: (chunk: string, stop: () => void) => void) =>
   Effect.callback<ProcessOutput, HarnessError>((resume, signal) => {
     const child = spawn(spec.command, [...spec.args], {
       cwd: spec.cwd,
@@ -79,23 +87,35 @@ export const runProcess = (spec: ProcessSpec, onStdout?: (chunk: string) => void
     signal.addEventListener("abort", killGroup)
     let stdout = ""
     let stderr = ""
+    let tail = ""
+    let tailTruncated = false
     let closed = false
     child.stdout.setEncoding("utf8").on("data", (chunk: string) => {
       stdout += chunk
-      onStdout?.(chunk)
+      onStdout?.(chunk, killGroup)
     })
     child.stderr.setEncoding("utf8").on("data", (chunk: string) => {
       if (stderr.length < STDERR_CAP) stderr += chunk
+      if (spec.keepStderrTail) {
+        tailTruncated ||= tail.length + chunk.length > STDERR_CAP
+        tail = (tail + chunk).slice(-STDERR_CAP)
+      }
     })
     child.stdin.on("error", () => {})
     child.stdin.end(spec.stdin)
     child.on("error", (e: NodeJS.ErrnoException) =>
       resume(Effect.fail(new HarnessError({ kind: "vendor", detail: e.code === "ENOENT" ? `${spec.command} not found on PATH` : `cannot start ${spec.command}` }))))
-    child.on("close", (code) => {
+    child.on("close", (code, signalName) => {
       closed = true
+      if (signalName !== null) spec.onProcessSignal?.(signalName)
       signal.removeEventListener("abort", killGroup)
       killGroup()
-      resume(Effect.succeed({ stdout, stderr, code }))
+      if (tailTruncated) {
+        // The first retained line may start in the middle of a secret.
+        const newline = tail.indexOf("\n")
+        tail = (newline === -1 ? "" : tail.slice(newline + 1)) || "[error output truncated]"
+      }
+      resume(Effect.succeed({ stdout, stderr, code, signal: signalName, ...(spec.keepStderrTail ? { stderrTail: tail } : {}) }))
     })
     return Effect.promise(() => new Promise<void>((resolve) => {
       if (closed) resolve()
@@ -104,12 +124,12 @@ export const runProcess = (spec: ProcessSpec, onStdout?: (chunk: string) => void
   })
 
 /** Runs a vendor CLI that prints JSON lines on stdout. */
-export const runJsonLines = (spec: ProcessSpec, onEvent?: (event: unknown) => void) =>
+export const runJsonLines = (spec: ProcessSpec, stopOnEvent?: (event: unknown) => boolean) =>
   Effect.suspend(() => {
     const events: Array<unknown> = []
     const text: Array<string> = []
     let pending = ""
-    const accept = (line: string) => {
+    const accept = (line: string, stop?: () => void) => {
       if (line.trim() === "") return
       let event: unknown
       try {
@@ -119,12 +139,12 @@ export const runJsonLines = (spec: ProcessSpec, onEvent?: (event: unknown) => vo
         return
       }
       events.push(event)
-      onEvent?.(event)
+      if (stopOnEvent?.(event)) stop?.()
     }
-    return runProcess(spec, (chunk) => {
+    return runProcess(spec, (chunk, stop) => {
       const lines = (pending + chunk).split("\n")
       pending = lines.pop() ?? ""
-      lines.forEach(accept)
+      for (const line of lines) accept(line, stop)
     }).pipe(
       Effect.ensuring(Effect.sync(() => accept(pending))),
       Effect.map((out): ProcessRun => ({ ...out, events, text }))

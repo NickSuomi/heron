@@ -1,13 +1,13 @@
 import { mkdir, readFile, readdir, unlink, writeFile } from "node:fs/promises"
 import { homedir } from "node:os"
 import { basename, join } from "node:path"
-import { Deferred, Effect, Option, Schema } from "effect"
+import { Console, Effect, Option, Schema } from "effect"
 import type { Env } from "../config.ts"
 import type { CodexSubscription, LimitWindow } from "../domain.ts"
 import { HarnessError, type HarnessRequest, type HarnessResult } from "../ports.ts"
 import { discussionsFile, type Launcher, MCP_SERVER_NAME, mcpSourceCommand } from "./mcpSource.ts"
+import { childEnv, isRecord, num, redactor, runJsonLines, runProcess, str, tempDir, type ProcessOutput, type ProcessSpec } from "./process.ts"
 import { codexStdin } from "./promptText.ts"
-import { childEnv, clip, isRecord, num, redactor, runJsonLines, runProcess, str, tempDir } from "./process.ts"
 import { sourceToolNames } from "./sourceTools.ts"
 
 export interface CodexCliOptions {
@@ -67,12 +67,38 @@ export const codexArgs = (
   "-"
 ]
 
-const classify = (message: string): HarnessError["kind"] =>
-  /\b(401|403)\b|unauthori[sz]ed|not logged in|log ?in again|refresh token/i.test(message)
-    ? "auth"
-    : /\b429\b|quota|usage limit|rate limit/i.test(message)
-    ? "quota"
-    : "vendor"
+const withoutAnsi = (text: string) => text.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "")
+
+/** Codex exec prints the app server's turn/start error and its JSON-RPC error data on stderr. */
+const refusedPrompt = (stderr: string) => {
+  for (const line of withoutAnsi(stderr).split("\n")) {
+    const dataText = /^Error: turn\/start: turn\/start failed: .* \(code -32602\), data: (\{.*\})\s*$/.exec(line)?.[1]
+    if (dataText === undefined) continue
+    try {
+      const data: unknown = JSON.parse(dataText)
+      if (isRecord(data) && data["input_error_code"] === "input_too_large") return true
+    } catch {
+      // Only a valid error data object identifies a prompt refusal.
+    }
+  }
+  return false
+}
+
+const classify = (message: string): "auth" | "quota" | "vendor" => {
+  if (/\b(401|403)\b|unauthori[sz]ed|not logged in|log ?in again|refresh token/i.test(message)) return "auth"
+  if (/\b429\b|quota|usage limit|rate limit/i.test(message)) return "quota"
+  return "vendor"
+}
+
+const TRANSPORT_ERROR = /connection refused|ECONNREFUSED|error sending request|connect(?:ion)? (?:error|failed)|network error|TLS handshake/i
+
+const REPORT_CAUSES: Partial<Record<HarnessError["kind"], string>> = {
+  auth: "sign-in failed",
+  quota: "rate limit",
+  "input-too-large": "input_too_large",
+  "tool-violation": "tool policy violation",
+  "no-output": "no usable final message"
+}
 
 /**
  * Codex prints a 429 retry and then sleeps the provider's whole `Retry-After`, which a quota proxy sets to the reset,
@@ -84,7 +110,8 @@ const retries429 = (event: unknown) =>
 /** Item types that mean the model ran something other than the Heron source tools. */
 const FORBIDDEN_ITEMS = new Set(["command_execution", "file_change", "web_search"])
 
-export const foldCodexEvents = (events: ReadonlyArray<unknown>, redact: (text: string) => string): HarnessResult | HarnessError => {
+/** Error details from this fold are raw diagnostics. Only the adapter builds report text. */
+export const foldCodexEvents = (events: ReadonlyArray<unknown>): HarnessResult | HarnessError => {
   let threadId: string | null = null
   let message: string | null = null
   let toolCalls = 0
@@ -143,7 +170,7 @@ export const foldCodexEvents = (events: ReadonlyArray<unknown>, redact: (text: s
   const failed = (kind: HarnessError["kind"], detail: string) => new HarnessError({ kind, detail, accounting })
   if (violation !== null) return failed("tool-violation", violation)
   const reason = failure ?? (completed ? null : lastError)
-  if (reason !== null) return failed(classify(reason), clip(redact(reason)))
+  if (reason !== null) return failed(classify(reason), reason)
   if (!completed) return failed("incomplete-turn", "Codex ended without completing the turn")
   if (message === null) return failed("no-output", "Codex returned no final message")
   let output: unknown
@@ -211,14 +238,22 @@ const rolloutSubscription = (home: string, threadId: string | null): Effect.Effe
     }
   }).pipe(Effect.orElseSucceed(() => null))
 
+const termination = (out: ProcessOutput) => out.signal === null ? `codex exited ${out.code}` : `codex ended with ${out.signal}`
+
+const logDiagnostic = (text: string, redact: (text: string) => string) => {
+  const diagnostic = redact(text).replace(/[\p{Cc}\p{Cf}\s]+/gu, " ").trim()
+  const tail = diagnostic.length > 400 ? `...${diagnostic.slice(-397)}` : diagnostic
+  return tail === "" ? Effect.void : Console.error(`Codex error output: ${tail}`)
+}
+
 /**
  * `-c` merges into the operator's config.toml instead of replacing `mcp_servers`, and Codex has no flag to skip that
  * file, so every server it defines is listed first and switched off by name. A server already named like Heron's would
  * merge with it, so that name is refused.
  */
-const operatorServers = (spec: { readonly command: string; readonly env: Record<string, string>; readonly cwd: string }) =>
+const operatorServers = (spec: Pick<ProcessSpec, "command" | "env" | "cwd" | "onProcessSignal">, redact: (text: string) => string) =>
   Effect.gen(function*() {
-    const out = yield* runProcess({ ...spec, args: ["mcp", "list", "--json"], stdin: "" })
+    const out = yield* runProcess({ ...spec, args: ["mcp", "list", "--json"], stdin: "", keepStderrTail: true })
     let listed: unknown
     try {
       listed = JSON.parse(out.stdout)
@@ -226,7 +261,8 @@ const operatorServers = (spec: { readonly command: string; readonly env: Record<
       listed = null
     }
     if (out.code !== 0 || !Array.isArray(listed)) {
-      return yield* new HarnessError({ kind: "vendor", detail: `codex mcp list failed (exit ${out.code})` })
+      yield* logDiagnostic(out.stderrTail || out.stdout, redact)
+      return yield* new HarnessError({ kind: "vendor", detail: `${termination(out)}: could not read the MCP server list` })
     }
     const names = listed.filter(isRecord).map((s) => String(s["name"]))
     if (names.includes(MCP_SERVER_NAME)) {
@@ -235,11 +271,10 @@ const operatorServers = (spec: { readonly command: string; readonly env: Record<
         detail: `the Codex config defines an MCP server named ${JSON.stringify(MCP_SERVER_NAME)}, which Heron reserves for its source tools; rename it in the Codex config`
       })
     }
-    const bad = names.find((name) => !ADDRESSABLE.test(name))
-    if (bad !== undefined) {
+    if (names.some((name) => !ADDRESSABLE.test(name))) {
       return yield* new HarnessError({
         kind: "vendor",
-        detail: `the Codex config defines MCP server ${JSON.stringify(bad)}, which cannot be disabled from the command line; use only letters, digits, - and _ in its name`
+        detail: "the Codex config defines an MCP server with a name that cannot be disabled from the command line; use only letters, digits, - and _ in its name"
       })
     }
     return names
@@ -257,39 +292,49 @@ export const codexCli = (options: CodexCliOptions) => (request: HarnessRequest) 
     })
     const server = mcpSourceCommand(options.mcp, request.source, discussionsFile(dir))
     const env = childEnv(options.env, ALLOWED)
-    const disabled = yield* operatorServers({ command: options.command, env, cwd })
-    const redact = redactor(env, SECRETS)
+    const diagnosticEnv = { ...options.env, ...env, systemHome: homedir() }
+    // Use the shared eight-character minimum for env values. Short flags such as CI=1 are ordinary log text.
+    const redactValues = redactor(diagnosticEnv, Object.keys(diagnosticEnv))
+    const redact = (text: string) => redactValues(withoutAnsi(text)
+      .replace(/\bsk-[\w-]{20,}|\bBearer\s+[\w.~+/=-]+/gi, "[redacted]"))
+      .replace(/\/(?:home|Users)\/[^/\s"'\x60]+|\/root(?=\/|\b)/g, "[redacted]")
+    const spec = { command: options.command, env, cwd, onProcessSignal: request.onProcessSignal }
+    const disabled = yield* operatorServers(spec, redact)
     const observed: Array<unknown> = []
-    const retried429 = yield* Deferred.make<void>()
+    let stoppedAt429 = false
     let codexSubscription: CodexSubscription | null = null
-    const run = yield* Effect.raceFirst(
-      runJsonLines(
-        { command: options.command, args: codexArgs(request, { schema, cwd }, server, disabled), env, cwd, stdin: codexStdin(request) },
-        (event) => {
-          observed.push(event)
-          if (retries429(event)) Deferred.doneUnsafe(retried429, Effect.void)
-        }
-      ),
-      Deferred.await(retried429)
+    const run = yield* runJsonLines(
+      { ...spec, args: codexArgs(request, { schema, cwd }, server, disabled), stdin: codexStdin(request), keepStderrTail: true },
+      (event) => {
+        observed.push(event)
+        stoppedAt429 ||= retries429(event)
+        return stoppedAt429
+      }
     ).pipe(Effect.ensuring(Effect.gen(function*() {
-      const partial = foldCodexEvents(observed, redact)
+      const partial = foldCodexEvents(observed)
       const accounting = partial instanceof HarnessError ? partial.accounting : partial
       codexSubscription = yield* rolloutSubscription(env["CODEX_HOME"] ?? join(env["HOME"] ?? homedir(), ".codex"), accounting?.vendorSessionId ?? null)
       if (accounting !== undefined) request.onAccounting?.({ ...accounting, codexSubscription })
     })))
-    const folded = foldCodexEvents(observed, redact)
+    const folded = foldCodexEvents(observed)
     if (folded instanceof HarnessError) {
       const accounting = folded.accounting === undefined ? {} : { accounting: { ...folded.accounting, codexSubscription } }
-      if (run === undefined) {
-        return yield* new HarnessError({ kind: folded.kind, detail: `stopped Codex at a 429 retry instead of waiting out the provider's Retry-After: ${folded.detail}`, ...accounting })
-      }
-      const transport = /connection refused|ECONNREFUSED|error sending request|connect(?:ion)? (?:error|failed)|network error|TLS handshake/i.test(run.stderr)
-      const providerFailure = folded.kind === "incomplete-turn" && run.code !== 0 && (run.events.length === 0 || transport || classify(run.stderr) !== "vendor")
-      return yield* new HarnessError({
-        kind: providerFailure ? classify(run.stderr) : folded.kind,
-        detail: providerFailure ? `codex exited ${run.code}: ${clip(redact(run.stderr.trim() || run.text.join(" ")))}` : folded.detail,
-        ...accounting
-      })
+      const eventError = folded.kind === "incomplete-turn" || folded.kind === "no-output" ? "" : folded.detail
+      const stderr = run.stderrTail?.trim() || (run.events.length === 0 ? run.text.join("\n") : "")
+      const classificationText = `${run.stderr}\n${stderr}`
+      const outputKind = classify(classificationText)
+      const providerFailure = folded.kind === "incomplete-turn" && run.code !== 0 &&
+        (run.events.length === 0 || TRANSPORT_ERROR.test(classificationText) || outputKind !== "vendor")
+      const promptRefused = folded.kind === "incomplete-turn" && run.code !== null && run.code !== 0 &&
+        !observed.some((event) => isRecord(event) && event["type"] === "turn.started") &&
+        (refusedPrompt(run.stderr) || refusedPrompt(run.stderrTail ?? ""))
+      const kind = stoppedAt429 ? "quota" : promptRefused ? "input-too-large" : providerFailure ? outputKind : folded.kind
+
+      yield* logDiagnostic(stderr || eventError, redact)
+      const cause = kind === "vendor" && TRANSPORT_ERROR.test(`${classificationText}\n${eventError}`)
+        ? "provider connection failed"
+        : REPORT_CAUSES[kind]
+      return yield* new HarnessError({ kind, detail: `${termination(run)}: ${cause ?? "see the job log for the cause"}`, ...accounting })
     }
     return { ...folded, codexSubscription }
   }))

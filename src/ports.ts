@@ -125,6 +125,8 @@ export interface HarnessRequest {
   readonly timeout: Duration.Duration | null
   /** Receives accounting during cleanup, including when interruption prevents a result. */
   readonly onAccounting?: (accounting: HarnessAccounting) => void
+  /** Receives the child process signal, including when interruption prevents a result. */
+  readonly onProcessSignal?: (signal: NodeJS.Signals) => void
 }
 
 export interface HarnessResult extends HarnessAccounting {
@@ -138,7 +140,7 @@ export interface HarnessResult extends HarnessAccounting {
 }
 
 export class HarnessError extends Schema.TaggedError<HarnessError>()("HarnessError", {
-  kind: Schema.Literals(["auth", "quota", "incomplete-turn", "no-output", "tool-violation", "model-mismatch", "timeout", "vendor"]),
+  kind: Schema.Literals(["auth", "quota", "incomplete-turn", "input-too-large", "no-output", "tool-violation", "model-mismatch", "timeout", "vendor"]),
   /** Sanitized: never contains environment or token text. */
   detail: Schema.String,
   accounting: Schema.optionalKey(HarnessAccounting)
