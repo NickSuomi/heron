@@ -56,10 +56,11 @@ describe("reviewOnce", () => {
       expect(result.body).toContain("claude\\-\u2060fallback (alpha)")
       expect(result.body).toContain("fell back from quick")
       expect(result.body).toContain("240 / 30 | $0.0200")
-      if (fixture === "codex-input-too-large.synthetic.jsonl") expect(result.body).toContain("Codex rejected the prompt because it is too large")
+      if (fixture === "codex-input-too-large.synthetic.jsonl") expect(result.body).toContain("input\\_\u2060too\\_\u2060large")
       if (fixture === "codex-incomplete-stderr.synthetic.jsonl") {
         expect(result.body).toContain("codex exited 1")
-        expect(result.body).toContain("last diagnostic")
+        expect(result.body).toContain("see the job log for the cause")
+        expect(result.body).not.toContain("last diagnostic")
         expect(result.body).not.toMatch(/synthetic.*codex.*credential|heron.*home|codex.*home|proxy\.invalid/)
       }
     }))
@@ -97,8 +98,23 @@ describe("reviewOnce", () => {
         Effect.provide(Layer.mergeAll(forge.layer, Layer.succeed(Harness)(harness))))
       expect(result.review.verdict).toBe("BLOCKED")
       expect(result.review.sessions.map((session) => [session.slot.profile.name, session.failure])).toEqual([["quick", "input-too-large"]])
-      expect(result.body).toContain("Codex rejected the prompt because it is too large")
+      expect(result.body).toContain("input\\_\u2060too\\_\u2060large")
       expect(result.body).toContain("codex exited 1")
+    }))
+
+  it.effect("retries a Codex sign-in failure on another Codex profile when the error only mentions the refusal code", () =>
+    Effect.gen(function*() {
+      const codex = fakeCli(cliRepo.root, "codex-auth-mentions-input-too-large.synthetic.jsonl", 1)
+      const configured = configOf({ ...baseConfig,
+        harnesses: { alpha: { kind: "codex-cli", concurrency: 1, command: codex.bin }, beta: { kind: "codex-cli", concurrency: 1, command: codex.bin } },
+        profiles: { ...baseConfig.profiles, quick: { harness: "beta", model: "codex-model", effort: "high", fallback: "deep" } } })
+      const forge = fakeForge({ head: sha("a"), changes: [change("README.md")] })
+      const harness = makeHarness(configured.harnesses, { env: jobEnv })
+      const result = yield* reviewOnce(configured, { ref, triggeredBy: trigger, publish: false, full: false }).pipe(
+        Effect.provide(Layer.mergeAll(forge.layer, Layer.succeed(Harness)(harness))))
+      expect(result.review.sessions.map((session) => [session.slot.profile.name, session.failure])).toEqual([["quick", "auth"], ["deep", "auth"]])
+      expect(result.body).toContain("codex exited 1\\:\u2060 sign\\-\u2060in failed")
+      expect(result.body).not.toContain("unauthorized")
     }))
 
   it.effect("names the silent exit if the fallback returns invalid review output", () =>

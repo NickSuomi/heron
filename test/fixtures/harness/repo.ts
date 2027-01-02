@@ -104,7 +104,7 @@ export interface Captured {
  * `mcpList` fixture (Codex's `mcp list --json`) or an empty list. Each fake is a copy of fake-cli.ts in its own
  * directory, with its settings beside it.
  */
-export const fakeCli = (root: string, fixture: string, code: number | "hang" = 0, mcpList: string | null = null, hangOutput: string | null = null) => {
+export const fakeCli = (root: string, fixture: string, code: number | "hang" | "SIGTERM" = 0, mcpList: string | null = null, hangOutput: string | null = null) => {
   const dir = join(root, `fake-${Math.random().toString(36).slice(2)}`)
   mkdirSync(dir)
   const capture = join(dir, "capture.json")

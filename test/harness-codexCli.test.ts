@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs"
 import { dirname, join } from "node:path"
-import { afterAll, describe, expect, it } from "@effect/vitest"
+import { afterAll, describe, expect, it, vi } from "@effect/vitest"
 import { Duration, Effect } from "effect"
 import type { Env } from "../src/config.ts"
 import { codexCli, foldCodexEvents } from "../src/harness/codexCli.ts"
@@ -14,7 +14,7 @@ afterAll(repo.cleanup)
 
 const mcp = { command: "/opt/node", args: ["/opt/heron/dist/cli.js", "mcp-source"] }
 
-const run = (fixture: string, options: { code?: number; mcpList?: string; home?: string; env?: Env } = {}) => {
+const run = (fixture: string, options: { code?: number | "SIGTERM"; mcpList?: string; home?: string; env?: Env } = {}) => {
   const fake = fakeCli(repo.root, fixture, options.code ?? 0, options.mcpList ?? null)
   const adapter = codexCli({ command: fake.bin, env: { ...(options.env ?? jobEnv), ...(options.home === undefined ? {} : { CODEX_HOME: options.home }) }, mcp })
   return {
@@ -158,7 +158,7 @@ describe("codex-cli harness", () => {
       const error = yield* Effect.flip(harness.run(request))
       expect([error.kind, error.detail, error.accounting?.vendorSessionId]).toEqual([
         "quota",
-        `stopped Codex at a 429 retry instead of waiting out the provider's Retry-After: ${retry}`,
+        "codex ended with SIGKILL: rate limit",
         thread
       ])
     }))
@@ -185,7 +185,7 @@ describe("codex-cli harness", () => {
   it.effect("reports a recorded 401 from codex-cli 0.101.0 as auth", () =>
     Effect.gen(function*() {
       const error = yield* Effect.flip(run("codex-noauth.jsonl", { code: 1 }).effect)
-      expect([error.kind, error.detail.startsWith("unexpected status 401 Unauthorized")]).toEqual(["auth", true])
+      expect([error.kind, error.detail]).toEqual(["auth", "codex exited 1: sign-in failed"])
     }))
 
   it.effect("classifies a partial stream with an ordinary stderr warning as an incomplete turn", () =>
@@ -194,29 +194,52 @@ describe("codex-cli harness", () => {
       expect(error.kind).toBe("incomplete-turn")
     }))
 
-  it.effect("reports the bounded, redacted end of stderr after thread.started", () =>
+  it.effect("recognizes raw stderr before redaction", () =>
+    Effect.gen(function*() {
+      const fixture = join(mkdtempSync(join(repo.root, "auth-")), "auth.synthetic.jsonl")
+      writeFileSync(fixture, '{"type":"thread.started"}\n')
+      writeFileSync(`${fixture}.stderr`, "401 unauthorized\n")
+      const error = yield* Effect.flip(run(fixture, {
+        code: 1, env: { ...jobEnv, CI: "1", CODEX_API_KEY: "unauthorized" }
+      }).effect)
+      expect([error.kind, error.detail]).toEqual(["auth", "codex exited 1: sign-in failed"])
+    }))
+
+  it.effect("names a signal in an incomplete turn", () =>
+    Effect.gen(function*() {
+      const error = yield* Effect.flip(run("codex-silent-exit.synthetic.jsonl", { code: "SIGTERM" }).effect)
+      expect([error.kind, error.detail]).toEqual(["incomplete-turn", "codex ended with SIGTERM: see the job log for the cause"])
+    }))
+
+  it.effect("logs only the bounded, redacted end of stderr after thread.started", () =>
     Effect.gen(function*() {
       const fixtureName = "codex-incomplete-stderr.synthetic.jsonl"
       const source = join(import.meta.dirname, "fixtures/harness", fixtureName)
       const fixture = join(mkdtempSync(join(repo.root, "stderr-")), fixtureName)
       writeFileSync(fixture, readFileSync(source))
-      writeFileSync(`${fixture}.stderr`, `first diagnostic\n${"progress while starting Codex\n".repeat(900)}${readFileSync(`${source}.stderr`, "utf8")}`)
-      const error = yield* Effect.flip(run(fixture, {
-        code: 7, env: { ...jobEnv, CODEX_API_KEY: "synthetic-codex-credential" }
-      }).effect)
-      expect(error.kind).toBe("incomplete-turn")
-      expect(error.detail).toContain("codex exited 7")
-      expect(error.detail).toContain("last diagnostic")
-      expect(error.detail).not.toContain("first diagnostic")
-      expect(error.detail).not.toMatch(/synthetic-codex-credential|\/tmp\/heron-home|\/var\/lib\/codex-home|proxy\.invalid/)
-      expect(error.detail.length).toBeLessThan(500)
+      writeFileSync(`${fixture}.stderr`, `first diagnostic\n${"progress while starting Codex\n".repeat(900)}${"x".repeat(500)}\n\u0007${readFileSync(`${source}.stderr`, "utf8")}`)
+      const log = vi.spyOn(console, "error").mockImplementation(() => {})
+      try {
+        const error = yield* Effect.flip(run(fixture, {
+          code: 7, env: { ...jobEnv, CODEX_API_KEY: "synthetic-codex-credential" }
+        }).effect)
+        expect([error.kind, error.detail]).toEqual(["incomplete-turn", "codex exited 7: see the job log for the cause"])
+        expect(log).toHaveBeenCalledTimes(1)
+        const diagnostic = String(log.mock.calls[0]?.[0])
+        expect(diagnostic).toContain("last diagnostic")
+        expect(diagnostic).not.toContain("first diagnostic")
+        expect(diagnostic).not.toMatch(/synthetic-codex-credential|\/tmp\/heron-home|\/var\/lib\/codex-home|proxy\.invalid|[\p{Cc}\p{Cf}]/u)
+        expect(diagnostic.length).toBeLessThan(460)
+      } finally {
+        log.mockRestore()
+      }
     }))
 
   it.effect("names a silent exit even when Codex exits zero", () =>
     Effect.gen(function*() {
       const error = yield* Effect.flip(run("codex-silent-exit.synthetic.jsonl").effect)
       expect(error.detail).toContain("codex exited 0")
-      expect(error.detail).toContain("no error output")
+      expect(error.detail).toContain("see the job log for the cause")
     }))
 
   it("keeps a completed response with a refusal as no-output", () => {
@@ -231,13 +254,13 @@ describe("codex-cli harness", () => {
   it.effect("reports a nonzero partial stream with connection refused on stderr as vendor", () =>
     Effect.gen(function*() {
       const error = yield* Effect.flip(run("codex-partial-connection-refused.synthetic.jsonl", { code: 1 }).effect)
-      expect([error.kind, error.detail]).toEqual(["vendor", "codex exited 1: error sending request to provider: connection refused (os error 61)"])
+      expect([error.kind, error.detail]).toEqual(["vendor", "codex exited 1: provider connection failed"])
     }))
 
   it.effect("rejects a session that ran a shell command", () =>
     Effect.gen(function*() {
       const error = yield* Effect.flip(run("codex-shell.synthetic.jsonl").effect)
-      expect([error.kind, error.detail]).toEqual(["tool-violation", "model ran a command_execution item"])
+      expect([error.kind, error.detail]).toEqual(["tool-violation", "codex exited 0: tool policy violation"])
     }))
 
   it.effect("disables every MCP server the operator's Codex config defines", () =>
@@ -253,7 +276,7 @@ describe("codex-cli harness", () => {
       const error = yield* Effect.flip(run("codex-success.synthetic.jsonl", { mcpList: "codex-mcp-list-dotted.synthetic.json" }).effect)
       expect([error.kind, error.detail]).toEqual([
         "vendor",
-        "the Codex config defines MCP server \"team.docs\", which cannot be disabled from the command line; use only letters, digits, - and _ in its name"
+        "the Codex config defines an MCP server with a name that cannot be disabled from the command line; use only letters, digits, - and _ in its name"
       ])
     }))
 
