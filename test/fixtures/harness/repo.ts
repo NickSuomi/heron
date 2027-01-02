@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process"
 import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { dirname, join } from "node:path"
+import { dirname, join, resolve } from "node:path"
 import type { Sha } from "../../../src/domain.ts"
 import type { SourceCheckout } from "../../../src/ports.ts"
 
@@ -111,7 +111,7 @@ export const fakeCli = (root: string, fixture: string, code: number | "hang" = 0
   const bin = join(dir, "fake-cli.ts")
   copyFileSync(join(import.meta.dirname, "fake-cli.ts"), bin)
   chmodSync(bin, 0o755)
-  const settings = { capture, fixture: join(import.meta.dirname, fixture), code, mcpList: mcpList === null ? null : join(import.meta.dirname, mcpList), hangOutput }
+  const settings = { capture, fixture: resolve(import.meta.dirname, fixture), code, mcpList: mcpList === null ? null : join(import.meta.dirname, mcpList), hangOutput }
   writeFileSync(join(dir, "fake-cli.json"), JSON.stringify(settings))
   return { bin, capture }
 }

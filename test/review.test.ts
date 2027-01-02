@@ -37,7 +37,9 @@ describe("reviewOnce", () => {
   for (const [fixture, failure] of [
     ["codex-noauth.jsonl", "auth"],
     ["codex-partial-connection-refused.synthetic.jsonl", "vendor"],
-    ["codex-partial-warning.synthetic.jsonl", "incomplete-turn"]
+    ["codex-partial-warning.synthetic.jsonl", "incomplete-turn"],
+    ["codex-incomplete-stderr.synthetic.jsonl", "incomplete-turn"],
+    ["codex-input-too-large.synthetic.jsonl", "input-too-large"]
   ] as const) {
     it.effect(`completes and reports a Claude fallback after the real Codex adapter reads ${fixture}`, () => Effect.gen(function*() {
       const codex = fakeCli(cliRepo.root, fixture, 1)
@@ -47,13 +49,19 @@ describe("reviewOnce", () => {
         profiles: { ...baseConfig.profiles, quick: { harness: "beta", model: "codex-model", effort: "high", fallback: "deep" } } })
       const forge = fakeForge({ head: sha("a"), changes: [change("README.md")] })
       const { CLAUDE_CODE_OAUTH_TOKEN: _subscription, ...apiEnv } = jobEnv
-      const harness = makeHarness(configured.harnesses, { env: { ...apiEnv, ANTHROPIC_API_KEY: "synthetic-api-key" }, mcpLauncher: { command: "/opt/node", args: ["/opt/heron", "mcp-source"] } })
+      const harness = makeHarness(configured.harnesses, { env: { ...apiEnv, ANTHROPIC_API_KEY: "synthetic-api-key", CODEX_API_KEY: "synthetic-codex-credential" }, mcpLauncher: { command: "/opt/node", args: ["/opt/heron", "mcp-source"] } })
       const result = yield* reviewOnce(configured, { ref, triggeredBy: trigger, publish: false, full: false }).pipe(Effect.provide(Layer.mergeAll(forge.layer, Layer.succeed(Harness)(harness))))
       expect(result.review.verdict).toBe("PASS")
       expect(result.review.sessions.map((s) => [s.slot.profile.name, s.slot.profile.harness, s.failure])).toEqual([["quick", "beta", failure], ["deep", "alpha", null]])
       expect(result.body).toContain("claude\\-\u2060fallback (alpha)")
       expect(result.body).toContain("fell back from quick")
       expect(result.body).toContain("240 / 30 | $0.0200")
+      if (fixture === "codex-input-too-large.synthetic.jsonl") expect(result.body).toContain("Codex rejected the prompt because it is too large")
+      if (fixture === "codex-incomplete-stderr.synthetic.jsonl") {
+        expect(result.body).toContain("codex exited 1")
+        expect(result.body).toContain("last diagnostic")
+        expect(result.body).not.toMatch(/synthetic.*codex.*credential|heron.*home|codex.*home|proxy\.invalid/)
+      }
     }))
   }
 
@@ -73,8 +81,24 @@ describe("reviewOnce", () => {
         ["quick", "incomplete-turn"], ["deep", "incomplete-turn"]
       ])
       expect(result.review.outcome).toEqual({ kind: "incomplete", session: "reviewer",
-        reason: "incomplete-turn: Codex ended without completing the turn. Before this fallback, profile quick on harness beta failed with incomplete-turn: Codex ended without completing the turn" })
+        reason: expect.stringMatching(/codex exited 0.*Before this fallback.*codex exited 1/) })
       expect(result.body).toContain("fell back from quick")
+    }))
+
+  it.effect("reports the prompt rejection without retrying another profile on the same Codex program", () =>
+    Effect.gen(function*() {
+      const codex = fakeCli(cliRepo.root, "codex-input-too-large.synthetic.jsonl", 1)
+      const configured = configOf({ ...baseConfig,
+        harnesses: { alpha: { kind: "codex-cli", concurrency: 1, command: codex.bin }, beta: { kind: "codex-cli", concurrency: 1, command: codex.bin } },
+        profiles: { ...baseConfig.profiles, quick: { harness: "beta", model: "codex-model", effort: "high", fallback: "deep" } } })
+      const forge = fakeForge({ head: sha("a"), changes: [change("README.md")] })
+      const harness = makeHarness(configured.harnesses, { env: jobEnv })
+      const result = yield* reviewOnce(configured, { ref, triggeredBy: trigger, publish: false, full: false }).pipe(
+        Effect.provide(Layer.mergeAll(forge.layer, Layer.succeed(Harness)(harness))))
+      expect(result.review.verdict).toBe("BLOCKED")
+      expect(result.review.sessions.map((session) => [session.slot.profile.name, session.failure])).toEqual([["quick", "input-too-large"]])
+      expect(result.body).toContain("Codex rejected the prompt because it is too large")
+      expect(result.body).toContain("codex exited 1")
     }))
 
   it.effect("names the silent exit if the fallback returns invalid review output", () =>

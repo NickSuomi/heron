@@ -194,6 +194,31 @@ describe("codex-cli harness", () => {
       expect(error.kind).toBe("incomplete-turn")
     }))
 
+  it.effect("reports the bounded, redacted end of stderr after thread.started", () =>
+    Effect.gen(function*() {
+      const fixtureName = "codex-incomplete-stderr.synthetic.jsonl"
+      const source = join(import.meta.dirname, "fixtures/harness", fixtureName)
+      const fixture = join(mkdtempSync(join(repo.root, "stderr-")), fixtureName)
+      writeFileSync(fixture, readFileSync(source))
+      writeFileSync(`${fixture}.stderr`, `first diagnostic\n${"progress while starting Codex\n".repeat(900)}${readFileSync(`${source}.stderr`, "utf8")}`)
+      const error = yield* Effect.flip(run(fixture, {
+        code: 7, env: { ...jobEnv, CODEX_API_KEY: "synthetic-codex-credential" }
+      }).effect)
+      expect(error.kind).toBe("incomplete-turn")
+      expect(error.detail).toContain("codex exited 7")
+      expect(error.detail).toContain("last diagnostic")
+      expect(error.detail).not.toContain("first diagnostic")
+      expect(error.detail).not.toMatch(/synthetic-codex-credential|\/tmp\/heron-home|\/var\/lib\/codex-home|proxy\.invalid/)
+      expect(error.detail.length).toBeLessThan(500)
+    }))
+
+  it.effect("names a silent exit even when Codex exits zero", () =>
+    Effect.gen(function*() {
+      const error = yield* Effect.flip(run("codex-silent-exit.synthetic.jsonl").effect)
+      expect(error.detail).toContain("codex exited 0")
+      expect(error.detail).toContain("no error output")
+    }))
+
   it("keeps a completed response with a refusal as no-output", () => {
     const result = foldCodexEvents([
       { type: "item.completed", item: { type: "agent_message", text: "I can't fulfill this request." } },
