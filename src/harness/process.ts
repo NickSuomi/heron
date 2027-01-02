@@ -4,7 +4,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { Effect } from "effect"
 import type { Env } from "../config.ts"
-import { HarnessError } from "../ports.ts"
+import { HarnessError, type HarnessRequest } from "../ports.ts"
 
 /** Proxy and TLS variables a vendor CLI needs behind a corporate proxy; nothing else is inherited. */
 const NETWORK_VARS = ["HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy", "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "SSL_CERT_DIR"]
@@ -59,6 +59,7 @@ export interface ProcessSpec {
   readonly cwd: string
   readonly stdin: string
   readonly keepStderrTail?: boolean
+  readonly onProcessSignal?: HarnessRequest["onProcessSignal"]
 }
 
 const STDERR_CAP = 16 * 1024
@@ -106,6 +107,7 @@ export const runProcess = (spec: ProcessSpec, onStdout?: (chunk: string, stop: (
       resume(Effect.fail(new HarnessError({ kind: "vendor", detail: e.code === "ENOENT" ? `${spec.command} not found on PATH` : `cannot start ${spec.command}` }))))
     child.on("close", (code, signalName) => {
       closed = true
+      if (signalName !== null) spec.onProcessSignal?.(signalName)
       signal.removeEventListener("abort", killGroup)
       killGroup()
       if (tailTruncated) {

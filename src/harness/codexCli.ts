@@ -6,7 +6,7 @@ import type { Env } from "../config.ts"
 import type { CodexSubscription, LimitWindow } from "../domain.ts"
 import { HarnessError, type HarnessRequest, type HarnessResult } from "../ports.ts"
 import { discussionsFile, type Launcher, MCP_SERVER_NAME, mcpSourceCommand } from "./mcpSource.ts"
-import { childEnv, isRecord, num, redactor, runJsonLines, runProcess, str, tempDir, type ProcessOutput } from "./process.ts"
+import { childEnv, isRecord, num, redactor, runJsonLines, runProcess, str, tempDir, type ProcessOutput, type ProcessSpec } from "./process.ts"
 import { codexStdin } from "./promptText.ts"
 import { sourceToolNames } from "./sourceTools.ts"
 
@@ -251,7 +251,7 @@ const logDiagnostic = (text: string, redact: (text: string) => string) => {
  * file, so every server it defines is listed first and switched off by name. A server already named like Heron's would
  * merge with it, so that name is refused.
  */
-const operatorServers = (spec: { readonly command: string; readonly env: Record<string, string>; readonly cwd: string }, redact: (text: string) => string) =>
+const operatorServers = (spec: Pick<ProcessSpec, "command" | "env" | "cwd" | "onProcessSignal">, redact: (text: string) => string) =>
   Effect.gen(function*() {
     const out = yield* runProcess({ ...spec, args: ["mcp", "list", "--json"], stdin: "", keepStderrTail: true })
     let listed: unknown
@@ -293,16 +293,18 @@ export const codexCli = (options: CodexCliOptions) => (request: HarnessRequest) 
     const server = mcpSourceCommand(options.mcp, request.source, discussionsFile(dir))
     const env = childEnv(options.env, ALLOWED)
     const diagnosticEnv = { ...options.env, ...env, systemHome: homedir() }
-    const redactValues = redactor(diagnosticEnv, Object.keys(diagnosticEnv), 1)
-    const redact = (text: string) => redactValues(withoutAnsi(text))
-      .replace(/\bsk-[\w-]{20,}|\bBearer\s+[\w.~+/=-]+/gi, "[redacted]")
+    // Use the shared eight-character minimum for env values. Short flags such as CI=1 are ordinary log text.
+    const redactValues = redactor(diagnosticEnv, Object.keys(diagnosticEnv))
+    const redact = (text: string) => redactValues(withoutAnsi(text)
+      .replace(/\bsk-[\w-]{20,}|\bBearer\s+[\w.~+/=-]+/gi, "[redacted]"))
       .replace(/\/(?:home|Users)\/[^/\s"'\x60]+|\/root(?=\/|\b)/g, "[redacted]")
-    const disabled = yield* operatorServers({ command: options.command, env, cwd }, redact)
+    const spec = { command: options.command, env, cwd, onProcessSignal: request.onProcessSignal }
+    const disabled = yield* operatorServers(spec, redact)
     const observed: Array<unknown> = []
     let stoppedAt429 = false
     let codexSubscription: CodexSubscription | null = null
     const run = yield* runJsonLines(
-      { command: options.command, args: codexArgs(request, { schema, cwd }, server, disabled), env, cwd, stdin: codexStdin(request), keepStderrTail: true },
+      { ...spec, args: codexArgs(request, { schema, cwd }, server, disabled), stdin: codexStdin(request), keepStderrTail: true },
       (event) => {
         observed.push(event)
         stoppedAt429 ||= retries429(event)

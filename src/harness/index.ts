@@ -54,17 +54,29 @@ export const makeHarness = (harnesses: Config["harnesses"], options: HarnessOpti
       const run = adapters.get(request.slot.profile.harness)
       if (run === undefined) return Effect.fail(new HarnessError({ kind: "vendor", detail: `no harness configured under "${request.slot.profile.harness}"` }))
       let accounting: HarnessAccounting | undefined
-      const invoked = run({ ...request, onAccounting: (current) => {
-        accounting = current
-        request.onAccounting?.(current)
-      } })
+      let processSignal: NodeJS.Signals | undefined
+      const invoked = run({
+        ...request,
+        onAccounting: (current) => {
+          accounting = current
+          request.onAccounting?.(current)
+        },
+        onProcessSignal: (signal) => {
+          processSignal = signal
+          request.onProcessSignal?.(signal)
+        }
+      })
       const timeout = request.timeout
       return timeout === null
         ? invoked
         : invoked.pipe(
           Effect.timeoutOrElse({
             duration: timeout,
-            orElse: () => Effect.fail(new HarnessError({ kind: "timeout", detail: `no result within ${Duration.format(timeout)}`, ...(accounting === undefined ? {} : { accounting }) }))
+            orElse: () => Effect.fail(new HarnessError({
+              kind: "timeout",
+              detail: `no result within ${Duration.format(timeout)}${processSignal === undefined ? "" : ` (process ended with ${processSignal})`}`,
+              ...(accounting === undefined ? {} : { accounting })
+            }))
           })
         )
     }

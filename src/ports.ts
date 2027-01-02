@@ -125,6 +125,8 @@ export interface HarnessRequest {
   readonly timeout: Duration.Duration | null
   /** Receives accounting during cleanup, including when interruption prevents a result. */
   readonly onAccounting?: (accounting: HarnessAccounting) => void
+  /** Receives the child process signal, including when interruption prevents a result. */
+  readonly onProcessSignal?: (signal: NodeJS.Signals) => void
 }
 
 export interface HarnessResult extends HarnessAccounting {

@@ -266,7 +266,7 @@ export const claudeCli = (options: ClaudeCliOptions) => (request: HarnessRequest
     })
     const env = { ...childEnv(options.env, ALLOWED), HOME: home, CLAUDE_CONFIG_DIR: home, ...UNLIMITED }
     const run = yield* runJsonLines(
-      { command: options.command, args: claudeArgs(request, { systemPrompt, mcpConfig, home }), env, cwd, stdin: request.prompt }
+      { command: options.command, args: claudeArgs(request, { systemPrompt, mcpConfig, home }), env, cwd, stdin: request.prompt, onProcessSignal: request.onProcessSignal }
     )
     const redact = redactor(env, SECRETS)
     const folded = foldClaudeEvents(run.events, redact)

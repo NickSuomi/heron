@@ -140,7 +140,7 @@ describe("codex-cli harness", () => {
       const request = requestFor("beta", repo.source, Duration.seconds(1))
       const harness = makeHarness({ [request.slot.profile.harness]: { kind: "codex-cli", concurrency: 1, command: fake.bin } }, { env: { ...jobEnv, CODEX_HOME: home }, mcpLauncher: mcp })
       const error = yield* Effect.flip(harness.run(request))
-      expect(error.kind).toBe("timeout")
+      expect([error.kind, error.detail]).toEqual(["timeout", "no result within 1s (process ended with SIGKILL)"])
       expect(existsSync(rollout)).toBe(false)
       expect(error.accounting?.codexSubscription?.before.windows[0]?.percent).toBe(87)
       expect(error.accounting?.codexSubscription?.after.windows[1]?.percent).toBe(88)
@@ -217,16 +217,18 @@ describe("codex-cli harness", () => {
       const source = join(import.meta.dirname, "fixtures/harness", fixtureName)
       const fixture = join(mkdtempSync(join(repo.root, "stderr-")), fixtureName)
       writeFileSync(fixture, readFileSync(source))
-      writeFileSync(`${fixture}.stderr`, `first diagnostic\n${"progress while starting Codex\n".repeat(900)}${"x".repeat(500)}\n\u0007${readFileSync(`${source}.stderr`, "utf8")}`)
+      writeFileSync(`${fixture}.stderr`, `first diagnostic\n${"progress while starting Codex\n".repeat(900)}${"x".repeat(500)}\n\u0007${readFileSync(`${source}.stderr`, "utf8")}step 1: Bearer synthetic-codex-credential.visible-tail1\n`)
       const log: Array<string> = []
       const jobConsole = { ...console, error: (message: unknown) => { log.push(String(message)) } }
       const error = yield* Effect.flip(run(fixture, {
-        code: 7, env: { ...jobEnv, CODEX_API_KEY: "synthetic-codex-credential" }
+        code: 7, env: { ...jobEnv, CI: "1", CODEX_API_KEY: "synthetic-codex-credential" }
       }).effect).pipe(Effect.provideService(Console.Console, jobConsole))
       expect([error.kind, error.detail]).toEqual(["incomplete-turn", "codex exited 7: see the job log for the cause"])
       expect(log).toHaveLength(1)
       const diagnostic = log[0]!
       expect(diagnostic).toContain("last diagnostic")
+      expect(diagnostic).toContain("step 1: [redacted]")
+      expect(diagnostic).not.toContain("visible-tail")
       expect(diagnostic).not.toContain("first diagnostic")
       expect(diagnostic).not.toMatch(/synthetic-codex-credential|\/tmp\/heron-home|\/var\/lib\/codex-home|proxy\.invalid|[\p{Cc}\p{Cf}]/u)
       expect(diagnostic.length).toBeLessThan(460)

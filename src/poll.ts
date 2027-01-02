@@ -76,7 +76,7 @@ const answer = (config: Config, ref: MrRef, note: CommandNote, question: string)
     const packet = reviewPacket(snapshot, null, [])
     const sections = questionSections(note.thread, question)
     const discussions = yield* readDiscussions(snapshot)
-    const { result, patches } = yield* Effect.scoped(Effect.flatMap(forge.checkout(ref, snapshot.revision), (source) =>
+    const { out, patches } = yield* Effect.scoped(Effect.flatMap(forge.checkout(ref, snapshot.revision), (source) =>
       runSession({
         slot,
         instructions,
@@ -86,19 +86,19 @@ const answer = (config: Config, ref: MrRef, note: CommandNote, question: string)
         maxTurns: config.limits.maxTurns,
         timeout: config.limits.sessionTimeoutSeconds === null ? null : Duration.seconds(config.limits.sessionTimeoutSeconds)
       }, (actual, fallback) => Effect.suspend(() => {
+        const withPrimaryFailure = (reason: string) => fallback === undefined
+          ? reason
+          : `${reason} Before this fallback, profile ${fallback.profile} failed with ${fallback.kind}: ${fallback.detail}`
         const prepared = preparePrompt(promptOverhead(config.harnesses[actual.slot.profile.harness]!.kind, actual), packet, sections, false)
-        if (!prepared.ok) {
-          const detail = fallback === undefined
-            ? prepared.reason
-            : `${prepared.reason} Before this fallback, profile ${fallback.profile} failed with ${fallback.kind}: ${fallback.detail}`
-          return Effect.fail(new Error(detail))
-        }
-        return withPatchPages(actual.source, prepared, (tracked, coverage) =>
-          Effect.map(harness.run({ ...actual, prompt: prepared.prompt, source: tracked }), (result) => ({ result, patches: coverage() })))
+        if (!prepared.ok) return Effect.fail(new Error(withPrimaryFailure(prepared.reason)))
+        return withPatchPages(actual.source, prepared, (tracked, coverage) => Effect.gen(function*() {
+          const result = yield* harness.run({ ...actual, prompt: prepared.prompt, source: tracked })
+          const out = yield* Schema.decodeUnknownEffect(answerOutput, { onExcessProperty: "error" })(result.output).pipe(
+            Effect.mapError((e) => new Error(withPrimaryFailure(`the answer did not match its schema: ${e.message}`)))
+          )
+          return { out, patches: coverage() }
+        }))
       }), config.harnesses)))
-    const out = yield* Schema.decodeUnknownEffect(answerOutput, { onExcessProperty: "error" })(result.output).pipe(
-      Effect.mapError((e) => new Error(`the answer did not match its schema: ${e.message}`))
-    )
     return { reply: renderAnswer(snapshot.revision.head, out.answer, patches), result: `answered at ${snapshot.revision.head.slice(0, 8)}`, failed: false } satisfies Done
   })
 

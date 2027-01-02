@@ -39,13 +39,21 @@ export const runSession = <A, E, R>(
 
       const elapsed = Duration.nanos((yield* Clock.monotonicTimeNanos) - started)
       const remaining = Duration.subtract(timeout, elapsed)
-      const expired = new HarnessError({ kind: "timeout", detail: `no result within the shared ${Duration.format(timeout)} session limit` })
-      if (!Duration.isPositive(remaining)) return yield* expired
-      // The fallback spends its remaining budget while waiting for the permit and while running.
-      return yield* withPermit(backup, attempt({ ...backup, timeout: null }, cause)).pipe(Effect.timeoutOrElse({
-        duration: remaining,
-        orElse: () => Effect.fail(expired)
+      let processSignal: NodeJS.Signals | undefined
+      const expire = () => Effect.fail(new HarnessError({
+        kind: "timeout",
+        detail: `no result within the shared ${Duration.format(timeout)} session limit${processSignal === undefined ? "" : ` (process ended with ${processSignal})`}`
       }))
+      if (!Duration.isPositive(remaining)) return yield* expire()
+      // The fallback spends its remaining budget while waiting for the permit and while running.
+      return yield* withPermit(backup, attempt({
+        ...backup,
+        timeout: null,
+        onProcessSignal: (signal) => {
+          processSignal = signal
+          backup.onProcessSignal?.(signal)
+        }
+      }, cause)).pipe(Effect.timeoutOrElse({ duration: remaining, orElse: expire }))
     }).pipe(Effect.mapError((second) =>
       // Without the primary's failure, a failed fallback reads as if the primary never ran.
       second instanceof HarnessError

@@ -295,14 +295,16 @@ describe("reviewOnce", () => {
         reason: expect.stringMatching(/^output did not match its schema:[\s\S]*Codex ended without completing the turn$/) })
     }))
 
-  it.effect("limits a fallback after a silent Codex exit to the original session budget", () =>
+  it.effect("reports the signal when a fallback reaches the original session limit", () =>
     Effect.gen(function*() {
       const configured = { ...fallbackConfig(), limits: { maxTurns: null, sessionTimeoutSeconds: 10 } }
       const forge = fakeForge({ head: sha("a"), changes: [change("README.md")] })
       const seen: Array<string> = []
       const harness = Layer.succeed(Harness)({ run: (request) => Effect.gen(function*() {
         seen.push(request.slot.profile.name)
-        yield* Effect.sleep("6 seconds")
+        yield* Effect.sleep("6 seconds").pipe(
+          Effect.onInterrupt(() => Effect.sync(() => request.onProcessSignal?.("SIGKILL")))
+        )
         if (request.slot.profile.name === "quick") {
           return yield* new HarnessError({ kind: "incomplete-turn", detail: "Codex ended without completing the turn" })
         }
@@ -315,7 +317,7 @@ describe("reviewOnce", () => {
       const result = yield* Fiber.join(fiber)
       expect(seen).toEqual(["quick", "deep"])
       expect(result.review.verdict).toBe("BLOCKED")
-      expect(result.review.outcome).toMatchObject({ kind: "incomplete", reason: expect.stringMatching(/^timeout: .*Codex ended without completing the turn$/) })
+      expect(result.review.outcome).toMatchObject({ kind: "incomplete", reason: expect.stringMatching(/^timeout: no result within the shared 10s session limit \(process ended with SIGKILL\).*Codex ended without completing the turn$/) })
       expect(result.review.sessions.map((session) => [session.durationMs, session.failure])).toEqual([[6000, "incomplete-turn"], [4000, "timeout"]])
       expect(result.body).toContain("fell back from quick")
     }))
