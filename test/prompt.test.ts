@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest"
 import { planFor } from "../src/policy.ts"
-import { instructionsFor, packetText } from "../src/prompt.ts"
+import { instructionsFor, packetText, preparePrompt, reviewPacket } from "../src/prompt.ts"
 import { change, configOf, sha, snapshotAt } from "./fakes.ts"
 
 describe("instructionsFor", () => {
@@ -44,6 +44,16 @@ describe("instructionsFor on comments", () => {
 })
 
 describe("packetText", () => {
+  it("omits only the patch that saves enough space after accounting for its rendered notice", () => {
+    const oldPath = `docs/${('"'.repeat(100) + "/").repeat(5)}old.md`
+    const rename = { ...change("docs/new.md", "renamed", oldPath), diff: "r".repeat(4_001) }
+    const edit = { ...change("docs/edit.md"), diff: "e".repeat(4_000) }
+    const snapshot = snapshotAt(sha("c"), [rename, edit])
+    const overhead = 903_400 - packetText(snapshot, null, []).length
+    const prepared = preparePrompt(overhead, reviewPacket(snapshot, null, []))
+    expect(prepared.ok && prepared.omitted.map((patch) => patch.path)).toEqual([edit.path])
+  })
+
   it("names the three commits and carries the linked issues and each failed job's log", () => {
     const snapshot = {
       ...snapshotAt(sha("c"), [change("src/app.ts")]),

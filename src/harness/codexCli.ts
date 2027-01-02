@@ -7,6 +7,7 @@ import type { CodexSubscription, LimitWindow } from "../domain.ts"
 import { HarnessError, type HarnessRequest, type HarnessResult } from "../ports.ts"
 import { discussionsFile, type Launcher, MCP_SERVER_NAME, mcpSourceCommand } from "./mcpSource.ts"
 import { childEnv, isRecord, num, redactor, runJsonLines, runProcess, str, tempDir, type ProcessOutput } from "./process.ts"
+import { codexStdin } from "./promptText.ts"
 import { sourceToolNames } from "./sourceTools.ts"
 
 export interface CodexCliOptions {
@@ -301,7 +302,7 @@ export const codexCli = (options: CodexCliOptions) => (request: HarnessRequest) 
     let stoppedAt429 = false
     let codexSubscription: CodexSubscription | null = null
     const run = yield* runJsonLines(
-      { command: options.command, args: codexArgs(request, { schema, cwd }, server, disabled), env, cwd, stdin: `${request.instructions}\n\n${request.prompt}`, keepStderrTail: true },
+      { command: options.command, args: codexArgs(request, { schema, cwd }, server, disabled), env, cwd, stdin: codexStdin(request), keepStderrTail: true },
       (event) => {
         observed.push(event)
         stoppedAt429 ||= retries429(event)

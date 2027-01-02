@@ -1,11 +1,13 @@
 import { describe, expect, it } from "@effect/vitest"
 import { Effect, Layer } from "effect"
 import type { DiscussionId, NoteId, UserId } from "../src/domain.ts"
+import { answererOf, classify, planFor } from "../src/policy.ts"
 import { type PollLine, pollLineText, pollOnce } from "../src/poll.ts"
 import { HarnessError, type HarnessRequest } from "../src/ports.ts"
+import { instructionsFor, packetText, questionSections } from "../src/prompt.ts"
 import { parseDismissal, parseFingerprint, parseMarker } from "../src/report.ts"
 import { reviewOnce } from "../src/review.ts"
-import { addedFile, baseConfig, BOT, change, commandNote, configOf, fakeForge, fakeHarness, finding, keepAll, reviewOut, type Script, sha } from "./fakes.ts"
+import { addedFile, baseConfig, BOT, change, commandNote, configOf, fakeForge, fakeHarness, finding, keepAll, reviewOut, type Script, sha, snapshotAt } from "./fakes.ts"
 
 const config = configOf()
 const ref = { project: "group/app", iid: 7 }
@@ -36,6 +38,18 @@ const repliesIn = (forge: ReturnType<typeof fakeForge>, discussion: string) => f
 const awards = (forge: ReturnType<typeof fakeForge>) => forge.state.commandNotes.map((n) => `${n.id}:${n.awards.map((a) => a.name).join(",")}`)
 
 describe("heron poll", () => {
+  it.effect("answers with a coverage note when the answerer skips an omitted patch", () =>
+    Effect.gen(function*() {
+      const forge = fakeForge({ head: sha("a"), changes: [{ ...change("src/app.ts"), diff: "x".repeat(910_000) }] })
+      forge.state.commandNotes = [commandNote(301, "@heron what does the handler do?")]
+      const seen: Array<HarnessRequest> = []
+      const lines = yield* poll(forge, { answerer: () => ({ answer: "The handler subscribes." }) }, { onRun: (r) => seen.push(r) })
+      expect(lines[0]?.failed).toBe(false)
+      expect(seen[0]?.prompt).toContain('path "src/app.ts"')
+      expect(repliesIn(forge, "c301")[0]).toContain("The handler subscribes")
+      expect(repliesIn(forge, "c301")[0]).toContain('Missing diff pages for `"src/app.ts"`')
+    }))
+
   it.effect("limits pending commands to the requested merge request, and polls all merge requests without mr", () =>
     Effect.gen(function*() {
       const forge = fakeForge({ head: sha("a"), changes: [change("src/app.ts")] })
@@ -64,6 +78,32 @@ describe("heron poll", () => {
       expect(seen[1]).toEqual({ ...seen[0], slot: { ...seen[0]!.slot, profile: { name: "quick", harness: "alpha", model: "model-q", effort: "low" } } })
     }))
   }
+
+  it.effect("reports the primary failure when the answer prompt cannot fit the fallback", () =>
+    Effect.gen(function*() {
+      const configured = configOf({ ...baseConfig, profiles: { ...baseConfig.profiles, deep: { harness: "beta", model: "codex-model", effort: "high", fallback: "quick" } } })
+      const changes = [change("src/app.ts")]
+      const snapshot = snapshotAt(sha("a"), changes)
+      const slot = answererOf(planFor(classify(configured, changes).lane))
+      const question = "What does this do?"
+      const original = commandNote(301, `@heron ${question}`)
+      const packet = [packetText(snapshot, null, []), ...questionSections(original.thread, question)].join("\n\n")
+      const initialSize = instructionsFor(slot, configured.policy, false).length + 2 + packet.length
+      // The question appears both in the thread and on its own.
+      const padding = "x".repeat(Math.floor((899_999 - initialSize) / 2))
+      const forge = fakeForge({ head: snapshot.revision.head, changes })
+      forge.state.commandNotes = [commandNote(301, `@heron ${question}${padding}`)]
+      const seen: Array<HarnessRequest> = []
+      const lines = yield* poll(forge, {
+        answerer: () => new HarnessError({ kind: "incomplete-turn", detail: "Codex ended without completing the turn" })
+      }, { config: configured, onRun: (r) => seen.push(r) })
+      expect(lines[0]?.failed).toBe(true)
+      expect(seen.map((r) => r.slot.profile.harness)).toEqual(["beta"])
+      expect(seen[0]!.instructions.length + 2 + seen[0]!.prompt.length).toBeGreaterThanOrEqual(899_998)
+      const reply = repliesIn(forge, "c301")[0]
+      expect(reply).toContain("The session did not start")
+      expect(reply).toContain("Codex ended without completing the turn")
+    }))
 
   it.effect("does not retry a question whose returned answer violates its schema", () =>
     Effect.gen(function*() {
