@@ -16,7 +16,7 @@ import { foldClaudeEvents } from "../src/harness/claudeCli.ts"
 import { mcpSourceCommand } from "../src/harness/mcpSource.ts"
 import { fakeCli, makeRepo } from "./fixtures/harness/repo.ts"
 import { jobEnv } from "./fixtures/harness/request.ts"
-import { addedFile, baseConfig, change, configOf, fakeForge, fakeHarness, finding, keepAll, promptIds, reviewOut, type Script, sha } from "./fakes.ts"
+import { addedFile, baseConfig, change, configOf, fakeForge, fakeHarness, finding, keepAll, promptIds, reviewOut, type Script, sha, snapshotAt } from "./fakes.ts"
 
 const config = configOf()
 const ref = { project: "group/app", iid: 7 }
@@ -61,8 +61,7 @@ describe("reviewOnce", () => {
   it.effect("sends the original instructions and packet exactly one code unit under the prompt limit", () =>
     Effect.gen(function*() {
       const original = change("README.md")
-      const forge = fakeForge({ head: sha("a"), changes: [original] })
-      const snapshot = yield* Effect.flatMap(Forge, (f) => f.snapshot(ref)).pipe(Effect.provide(forge.layer))
+      const snapshot = snapshotAt(sha("a"), [original])
       const plan = planFor(classify(config, snapshot.changes).lane)
       if (plan.shape !== "single") throw new Error("the default test lane is single")
       const instructions = instructionsFor(plan.reviewer, config.policy, false)
