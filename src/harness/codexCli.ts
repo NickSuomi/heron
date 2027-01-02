@@ -66,12 +66,14 @@ export const codexArgs = (
   "-"
 ]
 
-const classify = (message: string): HarnessError["kind"] =>
-  /\b(401|403)\b|unauthori[sz]ed|not logged in|log ?in again|refresh token/i.test(message)
-    ? "auth"
-    : /\b429\b|quota|usage limit|rate limit/i.test(message)
-    ? "quota"
-    : "vendor"
+const PROMPT_TOO_LARGE = "Codex rejected the prompt because it is too large"
+
+const classify = (message: string): "input-too-large" | "auth" | "quota" | "vendor" => {
+  if (/\binput_too_large\b/i.test(message)) return "input-too-large"
+  if (/\b(401|403)\b|unauthori[sz]ed|not logged in|log ?in again|refresh token/i.test(message)) return "auth"
+  if (/\b429\b|quota|usage limit|rate limit/i.test(message)) return "quota"
+  return "vendor"
+}
 
 /**
  * Codex prints a 429 retry and then sleeps the provider's whole `Retry-After`, which a quota proxy sets to the reset,
@@ -140,9 +142,12 @@ export const foldCodexEvents = (events: ReadonlyArray<unknown>, redact: (text: s
     toolCalls
   }
   const failed = (kind: HarnessError["kind"], detail: string) => new HarnessError({ kind, detail, accounting })
-  if (violation !== null) return failed("tool-violation", violation)
+  if (violation !== null) return failed("tool-violation", clip(redact(violation)))
   const reason = failure ?? (completed ? null : lastError)
-  if (reason !== null) return failed(classify(reason), clip(redact(reason)))
+  if (reason !== null) {
+    const kind = classify(reason)
+    return failed(kind, kind === "input-too-large" ? PROMPT_TOO_LARGE : clip(redact(reason)))
+  }
   if (!completed) return failed("incomplete-turn", "Codex ended without completing the turn")
   if (message === null) return failed("no-output", "Codex returned no final message")
   let output: unknown
@@ -257,13 +262,17 @@ export const codexCli = (options: CodexCliOptions) => (request: HarnessRequest) 
     const server = mcpSourceCommand(options.mcp, request.source, discussionsFile(dir))
     const env = childEnv(options.env, ALLOWED)
     const disabled = yield* operatorServers({ command: options.command, env, cwd })
-    const redact = redactor(env, SECRETS)
+    const diagnosticEnv = { ...options.env, ...env, systemHome: homedir() }
+    const redactValues = redactor(diagnosticEnv, Object.keys(diagnosticEnv), 1)
+    const redact = (text: string) => redactValues(text.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, ""))
+      .replace(/\bsk-[\w-]{20,}|\bBearer\s+[\w.~+/=-]+/gi, "[redacted]")
+      .replace(/\/(?:home|Users)\/[^/\s"'\x60]+|\/root(?=\/|\b)/g, "[redacted]")
     const observed: Array<unknown> = []
     const retried429 = yield* Deferred.make<void>()
     let codexSubscription: CodexSubscription | null = null
     const run = yield* Effect.raceFirst(
       runJsonLines(
-        { command: options.command, args: codexArgs(request, { schema, cwd }, server, disabled), env, cwd, stdin: `${request.instructions}\n\n${request.prompt}` },
+        { command: options.command, args: codexArgs(request, { schema, cwd }, server, disabled), env, cwd, stdin: `${request.instructions}\n\n${request.prompt}`, keepStderrTail: true },
         (event) => {
           observed.push(event)
           if (retries429(event)) Deferred.doneUnsafe(retried429, Effect.void)
@@ -282,13 +291,27 @@ export const codexCli = (options: CodexCliOptions) => (request: HarnessRequest) 
       if (run === undefined) {
         return yield* new HarnessError({ kind: folded.kind, detail: `stopped Codex at a 429 retry instead of waiting out the provider's Retry-After: ${folded.detail}`, ...accounting })
       }
-      const transport = /connection refused|ECONNREFUSED|error sending request|connect(?:ion)? (?:error|failed)|network error|TLS handshake/i.test(run.stderr)
-      const providerFailure = folded.kind === "incomplete-turn" && run.code !== 0 && (run.events.length === 0 || transport || classify(run.stderr) !== "vendor")
-      return yield* new HarnessError({
-        kind: providerFailure ? classify(run.stderr) : folded.kind,
-        detail: providerFailure ? `codex exited ${run.code}: ${clip(redact(run.stderr.trim() || run.text.join(" ")))}` : folded.detail,
-        ...accounting
-      })
+      if (folded.kind === "no-output" || (folded.kind === "tool-violation" &&
+        observed.some((event) => isRecord(event) && event["type"] === "turn.completed"))) {
+        return yield* new HarnessError({ kind: folded.kind, detail: folded.detail, ...accounting })
+      }
+
+      const errorOutput = run.stderrTail?.trim() ? run.stderrTail : run.events.length === 0 ? run.text.join("\n") : ""
+      const classificationText = `${run.stderr}\n${errorOutput}`
+      const outputKind = classify(classificationText)
+      const transport = /connection refused|ECONNREFUSED|error sending request|connect(?:ion)? (?:error|failed)|network error|TLS handshake/i.test(classificationText)
+      const providerFailure = folded.kind === "incomplete-turn" && run.code !== 0 && (run.events.length === 0 || transport || outputKind !== "vendor")
+      const kind = folded.kind === "incomplete-turn" && outputKind === "input-too-large"
+        ? outputKind
+        : providerFailure ? outputKind : folded.kind
+      const diagnostic = redact(errorOutput).replace(/\s+/g, " ").trim()
+      const tail = diagnostic.length > 400 ? `...${diagnostic.slice(-400)}` : diagnostic
+      const exit = run.code === null ? "codex exit code unavailable" : `codex exited ${run.code}`
+      const summary = `${exit}: ${tail || "no error output"}`
+      const detail = kind === "input-too-large"
+        ? `${PROMPT_TOO_LARGE} (${summary})`
+        : providerFailure ? summary : `${folded.detail} (${summary})`
+      return yield* new HarnessError({ kind, detail, ...accounting })
     }
     return { ...folded, codexSubscription }
   }))

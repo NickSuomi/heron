@@ -81,7 +81,7 @@ const answer = (config: Config, ref: MrRef, note: CommandNote, question: string)
         outputSchema: outputJsonSchema(answerOutput),
         maxTurns: config.limits.maxTurns,
         timeout: config.limits.sessionTimeoutSeconds === null ? null : Duration.seconds(config.limits.sessionTimeoutSeconds)
-      }, harness.run)))
+      }, harness.run, config.harnesses)))
     const out = yield* Schema.decodeUnknownEffect(answerOutput, { onExcessProperty: "error" })(result.output).pipe(
       Effect.mapError((e) => new Error(`the answer did not match its schema: ${e.message}`))
     )

@@ -1,10 +1,14 @@
 import { Clock, Duration, Effect, type Semaphore } from "effect"
+import type { Config } from "./config.ts"
 import type { FallbackCause } from "./domain.ts"
 import { HarnessError, type HarnessRequest } from "./ports.ts"
+
+export const sharesFallbackDeadline = (kind: HarnessError["kind"]) => kind === "incomplete-turn" || kind === "input-too-large"
 
 export const runSession = <A, E, R>(
   request: HarnessRequest,
   attempt: (actual: HarnessRequest, fallback?: FallbackCause) => Effect.Effect<A, E, R>,
+  harnesses: Config["harnesses"],
   permits?: ReadonlyMap<string, Semaphore.Semaphore>
 ): Effect.Effect<A, E | HarnessError, R> => {
   const { fallback, name, harness } = request.slot.profile
@@ -18,13 +22,17 @@ export const runSession = <A, E, R>(
     return yield* attempt(request).pipe(Effect.mapError((error) => ({ error, started })))
   }))
   return first.pipe(Effect.catch(({ error, started }): Effect.Effect<A, E | HarnessError, R> => {
-    if (!(error instanceof HarnessError) || (error.kind !== "auth" && error.kind !== "quota" && error.kind !== "vendor" && error.kind !== "incomplete-turn")) {
+    if (!(error instanceof HarnessError)) return Effect.fail(error)
+    if (error.kind === "input-too-large") {
+      // Codex checks the prompt length before selecting a model or contacting a provider.
+      if (harnesses[fallback.harness]?.kind === "codex-cli") return Effect.fail(error)
+    } else if (error.kind !== "auth" && error.kind !== "quota" && error.kind !== "vendor" && error.kind !== "incomplete-turn") {
       return Effect.fail(error)
     }
     const cause = { profile: name, kind: error.kind, detail: error.detail }
     const backup = { ...request, slot: { ...request.slot, profile: fallback } }
     return Effect.gen(function*() {
-      if (error.kind !== "incomplete-turn" || timeout === null) return yield* withPermit(backup, attempt(backup, cause))
+      if (!sharesFallbackDeadline(error.kind) || timeout === null) return yield* withPermit(backup, attempt(backup, cause))
 
       const elapsed = Duration.nanos((yield* Clock.monotonicTimeNanos) - started)
       const remaining = Duration.subtract(timeout, elapsed)
