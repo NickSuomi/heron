@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs"
 import { dirname, join } from "node:path"
-import { afterAll, describe, expect, it, vi } from "@effect/vitest"
-import { Duration, Effect } from "effect"
+import { afterAll, describe, expect, it } from "@effect/vitest"
+import { Console, Duration, Effect } from "effect"
 import type { Env } from "../src/config.ts"
 import { codexCli, foldCodexEvents } from "../src/harness/codexCli.ts"
 import { makeHarness } from "../src/harness/index.ts"
@@ -218,21 +218,18 @@ describe("codex-cli harness", () => {
       const fixture = join(mkdtempSync(join(repo.root, "stderr-")), fixtureName)
       writeFileSync(fixture, readFileSync(source))
       writeFileSync(`${fixture}.stderr`, `first diagnostic\n${"progress while starting Codex\n".repeat(900)}${"x".repeat(500)}\n\u0007${readFileSync(`${source}.stderr`, "utf8")}`)
-      const log = vi.spyOn(console, "error").mockImplementation(() => {})
-      try {
-        const error = yield* Effect.flip(run(fixture, {
-          code: 7, env: { ...jobEnv, CODEX_API_KEY: "synthetic-codex-credential" }
-        }).effect)
-        expect([error.kind, error.detail]).toEqual(["incomplete-turn", "codex exited 7: see the job log for the cause"])
-        expect(log).toHaveBeenCalledTimes(1)
-        const diagnostic = String(log.mock.calls[0]?.[0])
-        expect(diagnostic).toContain("last diagnostic")
-        expect(diagnostic).not.toContain("first diagnostic")
-        expect(diagnostic).not.toMatch(/synthetic-codex-credential|\/tmp\/heron-home|\/var\/lib\/codex-home|proxy\.invalid|[\p{Cc}\p{Cf}]/u)
-        expect(diagnostic.length).toBeLessThan(460)
-      } finally {
-        log.mockRestore()
-      }
+      const log: Array<string> = []
+      const jobConsole = { ...console, error: (message: unknown) => { log.push(String(message)) } }
+      const error = yield* Effect.flip(run(fixture, {
+        code: 7, env: { ...jobEnv, CODEX_API_KEY: "synthetic-codex-credential" }
+      }).effect).pipe(Effect.provideService(Console.Console, jobConsole))
+      expect([error.kind, error.detail]).toEqual(["incomplete-turn", "codex exited 7: see the job log for the cause"])
+      expect(log).toHaveLength(1)
+      const diagnostic = log[0]!
+      expect(diagnostic).toContain("last diagnostic")
+      expect(diagnostic).not.toContain("first diagnostic")
+      expect(diagnostic).not.toMatch(/synthetic-codex-credential|\/tmp\/heron-home|\/var\/lib\/codex-home|proxy\.invalid|[\p{Cc}\p{Cf}]/u)
+      expect(diagnostic.length).toBeLessThan(460)
     }))
 
   it.effect("names a silent exit even when Codex exits zero", () =>
