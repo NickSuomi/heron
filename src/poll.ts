@@ -85,9 +85,14 @@ const answer = (config: Config, ref: MrRef, note: CommandNote, question: string)
         outputSchema: outputJsonSchema(answerOutput),
         maxTurns: config.limits.maxTurns,
         timeout: config.limits.sessionTimeoutSeconds === null ? null : Duration.seconds(config.limits.sessionTimeoutSeconds)
-      }, (actual) => Effect.suspend(() => {
+      }, (actual, fallback) => Effect.suspend(() => {
         const prepared = preparePrompt(promptOverhead(config.harnesses[actual.slot.profile.harness]!.kind, actual), packet, sections, false)
-        if (!prepared.ok) return Effect.fail(new Error(prepared.reason))
+        if (!prepared.ok) {
+          const detail = fallback === undefined
+            ? prepared.reason
+            : `${prepared.reason} Before this fallback, profile ${fallback.profile} failed with ${fallback.kind}: ${fallback.detail}`
+          return Effect.fail(new Error(detail))
+        }
         return withPatchPages(actual.source, prepared, (tracked, coverage) =>
           Effect.map(harness.run({ ...actual, prompt: prepared.prompt, source: tracked }), (result) => ({ result, patches: coverage() })))
       }))))

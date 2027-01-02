@@ -47,7 +47,7 @@ describe("heron poll", () => {
       expect(lines[0]?.failed).toBe(false)
       expect(seen[0]?.prompt).toContain('path "src/app.ts"')
       expect(repliesIn(forge, "c301")[0]).toContain("The handler subscribes")
-      expect(repliesIn(forge, "c301")[0]).toContain("Missing diff pages for `src/app.ts`")
+      expect(repliesIn(forge, "c301")[0]).toContain('Missing diff pages for `"src/app.ts"`')
     }))
 
   it.effect("limits pending commands to the requested merge request, and polls all merge requests without mr", () =>

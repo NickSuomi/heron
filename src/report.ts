@@ -282,9 +282,9 @@ const memoryLine = (memory: MemoryUse | null): ReadonlyArray<string> =>
 const details = (title: string, body: ReadonlyArray<string>): string =>
   `<details>\n<summary>${title}</summary>\n\n${body.join("\n")}\n\n</details>`
 
-/** Escape whitespace before rendering so a Markdown code span cannot collapse distinct Git paths. */
+/** Quote every path and escape its whitespace so different Git paths stay distinct in Markdown. */
 const patchPath = (path: string): string =>
-  code(/\s/u.test(path) ? JSON.stringify(path).replace(/\s/gu, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`) : path)
+  code(JSON.stringify(path).replace(/\s/gu, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`))
 
 const patchCoverageLines = (patches: ReadonlyArray<PatchCoverage>): ReadonlyArray<string> =>
   patches.map((p) => `- ${p.fetched ? "All diff pages fetched" : "Missing diff pages"} for ${patchPath(p.path)} (${tokens(p.characters)} characters).`)
