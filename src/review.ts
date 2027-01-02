@@ -133,7 +133,15 @@ const execute = Effect.fn("execute")(function*(
           refusedTools = result.refusedTools
           if (result.limitWarning !== undefined) warnings.add(result.limitWarning)
           return yield* Schema.decodeUnknownEffect(schema, { onExcessProperty: "error" })(result.output).pipe(
-            Effect.mapError((e) => new SessionFailed({ session: slot.id, reason: `output did not match its schema: ${e.message}` }))
+            Effect.mapError((e) => {
+              const reason = `output did not match its schema: ${e.message}`
+              return new SessionFailed({
+                session: slot.id,
+                reason: fallback?.kind === "incomplete-turn"
+                  ? `${reason}. Before this fallback, profile ${fallback.profile} failed with ${fallback.kind}: ${fallback.detail}`
+                  : reason
+              })
+            })
           )
         }).pipe(Effect.onExit((exit) => Effect.map(Clock.currentTimeMillis, (now) => {
           const error = Exit.isFailure(exit) ? Cause.findErrorOption(exit.cause) : Option.none()
@@ -151,9 +159,16 @@ const execute = Effect.fn("execute")(function*(
             ...(refusedTools === undefined ? {} : { refusedTools })
           })
         })))
-      }).pipe(permits.get(actual.slot.profile.harness)!.withPermits(1))).pipe(
-        Effect.mapError((e) => e instanceof SessionFailed ? e : new SessionFailed({ session: slot.id, reason: e.message }))
-      )
+      }), permits).pipe(Effect.mapError((error) => {
+        if (error instanceof SessionFailed) return error
+        if (error.kind === "timeout") {
+          // The shared deadline interrupts a running fallback before returning the timeout.
+          const index = sessions.findIndex((session) =>
+            session.slot.id === slot.id && session.fallback?.kind === "incomplete-turn" && session.failure === "interrupted")
+          if (index >= 0) sessions[index] = { ...sessions[index]!, failure: "timeout" }
+        }
+        return new SessionFailed({ session: slot.id, reason: error.message })
+      }))
 
   const rulingsOf = (inputs: ReadonlyArray<Finding>, out: Parameters<typeof applySynthesis>[1], slot: Slot): ReadonlyArray<Ruling> =>
     out.decisions.map((d) => ({ by: slot.id, finding: inputs.find((f) => f.id === d.id)!, ruling: d.ruling, reason: d.reason }))

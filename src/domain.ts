@@ -319,7 +319,7 @@ export type HarnessAccounting = typeof HarnessAccounting.Type
 
 export interface FallbackCause {
   readonly profile: ProfileName
-  readonly kind: "auth" | "quota" | "vendor"
+  readonly kind: "auth" | "quota" | "vendor" | "incomplete-turn"
   readonly detail: string
 }
 
