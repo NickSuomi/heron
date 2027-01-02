@@ -6,6 +6,7 @@ import type { Env } from "../config.ts"
 import type { CodexSubscription, LimitWindow } from "../domain.ts"
 import { HarnessError, type HarnessRequest, type HarnessResult } from "../ports.ts"
 import { discussionsFile, type Launcher, MCP_SERVER_NAME, mcpSourceCommand } from "./mcpSource.ts"
+import { codexStdin } from "./promptText.ts"
 import { childEnv, clip, isRecord, num, redactor, runJsonLines, runProcess, str, tempDir } from "./process.ts"
 import { sourceToolNames } from "./sourceTools.ts"
 
@@ -263,7 +264,7 @@ export const codexCli = (options: CodexCliOptions) => (request: HarnessRequest) 
     let codexSubscription: CodexSubscription | null = null
     const run = yield* Effect.raceFirst(
       runJsonLines(
-        { command: options.command, args: codexArgs(request, { schema, cwd }, server, disabled), env, cwd, stdin: `${request.instructions}\n\n${request.prompt}` },
+        { command: options.command, args: codexArgs(request, { schema, cwd }, server, disabled), env, cwd, stdin: codexStdin(request) },
         (event) => {
           observed.push(event)
           if (retries429(event)) Deferred.doneUnsafe(retried429, Effect.void)

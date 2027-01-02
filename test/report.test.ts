@@ -4,6 +4,17 @@ import { parseMarker, parsePrior, printMarker, renderReport } from "../src/repor
 import { sha } from "./fakes.ts"
 import { sampleOutcome, sampleReview } from "./report-sample.ts"
 
+it("renders an omitted path distinctly from a literal filename that spells its escaped representation", () => {
+  const patchCoverage = [
+    { path: "one word", characters: 10, fetched: false },
+    { path: '"one\\u0020word"', characters: 10, fetched: false }
+  ]
+  const body = renderReport({ ...sampleReview, sessions: [{ ...sampleReview.sessions[0]!, patchCoverage }] })
+  const paths = body.split("\n").filter((line) => line.startsWith("- Missing diff pages for "))
+  expect(paths).toHaveLength(2)
+  expect(new Set(paths).size).toBe(2)
+})
+
 describe("marker", () => {
   it("round-trips through a note body", () => {
     const marker = { iid: 42, head: sha("a"), configDigest: "f".repeat(64), verdict: "CHANGES REQUESTED" as const }

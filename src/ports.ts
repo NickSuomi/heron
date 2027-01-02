@@ -60,6 +60,8 @@ export interface SourceCheckout {
   readonly gitDir: string
   readonly commits: Readonly<Record<TreeRef, Sha>>
   readonly trees: Readonly<Record<TreeRef, string>>
+  /** Private to one attempt. The source tool records ranges it served, without copying patch text. */
+  readonly patchPages?: { readonly journal: string; readonly previous: Sha | null }
 }
 
 /** What a discussion list belongs to: the merge request under review, or an issue by its project path and iid. */

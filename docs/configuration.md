@@ -102,8 +102,11 @@ its provider cannot be reached:
 }
 ```
 
-The retry keeps the same session id, role, gates, prompt, instructions and source
-commits. It uses the fallback model and effort and acquires that harness's
+The retry keeps the same session id, role, gates, review instructions and source
+commits. Heron measures each program's prompt separately, including the text
+that program adds. The attempts may omit different patches.
+
+The retry uses the fallback model and effort and acquires that harness's
 concurrency permit after releasing the primary permit. Questions use the same
 fallback rule as reviews. Codex reports `incomplete-turn` when its stream ends
 before `turn.completed` with no recognized failure. This retry uses only the

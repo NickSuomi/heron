@@ -323,6 +323,12 @@ export interface FallbackCause {
   readonly detail: string
 }
 
+export interface PatchCoverage {
+  readonly path: string
+  readonly characters: number
+  readonly fetched: boolean
+}
+
 export interface SessionRecord extends HarnessAccounting {
   readonly slot: Slot
   readonly fallback?: FallbackCause
@@ -331,6 +337,8 @@ export interface SessionRecord extends HarnessAccounting {
   readonly failure: string | null
   /** Tools the model called that the session never offered; the vendor refused each call and ran nothing. */
   readonly refusedTools?: ReadonlyArray<string>
+  /** Patches left out of the initial prompt and whether the source tool served every page. */
+  readonly patchCoverage?: ReadonlyArray<PatchCoverage>
 }
 
 /** A supervisor's or judge's ruling on one finding it was given. */

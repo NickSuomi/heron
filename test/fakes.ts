@@ -16,7 +16,7 @@ import type {
   Usage,
   UserId
 } from "../src/domain.ts"
-import { Forge, ForgeError, Harness, HarnessError, type HarnessRequest } from "../src/ports.ts"
+import { Forge, ForgeError, Harness, HarnessError, type HarnessRequest, type SourceCheckout } from "../src/ports.ts"
 import { parseDenied, parseDismissal, parseFingerprint, parseMarker, parsePrior } from "../src/report.ts"
 
 export const sha = (c: string) => c.repeat(40) as Sha
@@ -167,12 +167,12 @@ export const commandNote = (
 })
 
 export const fakeForge = (
-  init: { head: Sha; changes: ReadonlyArray<Change>; labels?: Array<string>; notes?: Map<number, string>; failCreateNote?: boolean }
+  init: { head: Sha; changes: ReadonlyArray<Change>; labels?: Array<string>; notes?: Map<number, string>; failCreateNote?: boolean; checkout?: SourceCheckout }
 ) => {
   const state: ForgeState = {
     head: init.head,
-    base: sha("b"),
-    start: sha("b"),
+    base: init.checkout?.commits.base ?? sha("b"),
+    start: init.checkout?.commits.target ?? sha("b"),
     changes: init.changes,
     issues: [],
     labels: init.labels ?? [],
@@ -306,7 +306,7 @@ export const fakeForge = (
         state.labels = [...state.labels.filter((l) => !t.remove.includes(l)), ...t.add.filter((l) => !state.labels.includes(l))]
       }),
     checkout: (_, revision) =>
-      call(() => ({
+      call(() => init.checkout ?? ({
         gitDir: "/nonexistent/fake.git",
         commits: { source: revision.head, target: revision.start, base: revision.base },
         trees: { source: "/nonexistent/source", target: "/nonexistent/target", base: "/nonexistent/base" }

@@ -222,6 +222,19 @@ describe("ast_grep", () => {
 })
 
 describe("git tools", () => {
+  it.effect("pages exact Git paths containing a leading colon, backslash or glob metacharacters", () =>
+    Effect.gen(function*() {
+      const files = { ":literal": "colon path\n", "docs/back\\slash": "backslash path\n", "docs/[x]": "bracket path\n", "docs/x": "unrelated\n" }
+      const local = yield* Effect.acquireRelease(Effect.sync(() => makeRepo(() => files)), (r) => Effect.sync(r.cleanup))
+      const tools = yield* toolContext(local.source, noDiscussions)
+      for (const [path, content] of Object.entries(files)) {
+        const out = yield* runSourceTool(byName("git_diff"), tools, { path, pageBy: "characters" })
+        expect(out.ok ? "ok" : out.text).toBe("ok")
+        const page = JSON.parse(out.text) as { text: string }
+        expect(page.text.split("\n").filter((line) => line.startsWith("+") && !line.startsWith("+++"))).toEqual([`+${content.trimEnd()}`])
+      }
+    }))
+
   it.effect("log, show, blame and diff between any two refs", () =>
     Effect.gen(function*() {
       const { base, source, target } = repo.source.commits

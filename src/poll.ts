@@ -3,7 +3,9 @@ import type { Config } from "./config.ts"
 import { answerOutput, type Command, type CommandNote, type MemoryWrite, type MrRef, type NoteId, outputJsonSchema, type UserId } from "./domain.ts"
 import { answererOf, classify, dismissedMemory, learnedMemory, planCommands, type PlannedCommand, planFor, skillsFor } from "./policy.ts"
 import { Forge, Harness, Memory } from "./ports.ts"
-import { instructionsFor, questionText } from "./prompt.ts"
+import { promptOverhead } from "./harness/promptText.ts"
+import { instructionsFor, preparePrompt, questionSections, reviewPacket } from "./prompt.ts"
+import { withPatchPages } from "./patchPages.ts"
 import {
   DISMISS_REASON,
   DISMISS_WHERE,
@@ -70,22 +72,34 @@ const answer = (config: Config, ref: MrRef, note: CommandNote, question: string)
     const harness = yield* Harness
     const snapshot = yield* forge.snapshot(ref)
     const slot = answererOf(planFor(classify(config, snapshot.changes).lane))
+    const instructions = instructionsFor(slot, config.policy, false, skillsFor(slot, config.skills, snapshot.changes))
+    const packet = reviewPacket(snapshot, null, [])
+    const sections = questionSections(note.thread, question)
     const discussions = yield* readDiscussions(snapshot)
-    const result = yield* Effect.scoped(Effect.flatMap(forge.checkout(ref, snapshot.revision), (source) =>
+    const { result, patches } = yield* Effect.scoped(Effect.flatMap(forge.checkout(ref, snapshot.revision), (source) =>
       runSession({
         slot,
-        instructions: instructionsFor(slot, config.policy, false, skillsFor(slot, config.skills, snapshot.changes)),
-        prompt: questionText(snapshot, note.thread, question),
+        instructions,
         source,
         discussions,
         outputSchema: outputJsonSchema(answerOutput),
         maxTurns: config.limits.maxTurns,
         timeout: config.limits.sessionTimeoutSeconds === null ? null : Duration.seconds(config.limits.sessionTimeoutSeconds)
-      }, harness.run)))
+      }, (actual, fallback) => Effect.suspend(() => {
+        const prepared = preparePrompt(promptOverhead(config.harnesses[actual.slot.profile.harness]!.kind, actual), packet, sections, false)
+        if (!prepared.ok) {
+          const detail = fallback === undefined
+            ? prepared.reason
+            : `${prepared.reason} Before this fallback, profile ${fallback.profile} failed with ${fallback.kind}: ${fallback.detail}`
+          return Effect.fail(new Error(detail))
+        }
+        return withPatchPages(actual.source, prepared, (tracked, coverage) =>
+          Effect.map(harness.run({ ...actual, prompt: prepared.prompt, source: tracked }), (result) => ({ result, patches: coverage() })))
+      }))))
     const out = yield* Schema.decodeUnknownEffect(answerOutput, { onExcessProperty: "error" })(result.output).pipe(
       Effect.mapError((e) => new Error(`the answer did not match its schema: ${e.message}`))
     )
-    return { reply: renderAnswer(snapshot.revision.head, out.answer), result: `answered at ${snapshot.revision.head.slice(0, 8)}`, failed: false } satisfies Done
+    return { reply: renderAnswer(snapshot.revision.head, out.answer, patches), result: `answered at ${snapshot.revision.head.slice(0, 8)}`, failed: false } satisfies Done
   })
 
 /** Every open thread Heron started, each with a reply naming who asked. A thread the forge refuses is counted, not fatal. */
