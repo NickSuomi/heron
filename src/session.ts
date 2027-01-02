@@ -1,21 +1,40 @@
-import { Effect } from "effect"
+import { Clock, Duration, Effect, type Semaphore } from "effect"
 import type { FallbackCause } from "./domain.ts"
 import { HarnessError, type HarnessRequest } from "./ports.ts"
 
 export const runSession = <A, E, R>(
   request: HarnessRequest,
-  attempt: (actual: HarnessRequest, fallback?: FallbackCause) => Effect.Effect<A, E, R>
+  attempt: (actual: HarnessRequest, fallback?: FallbackCause) => Effect.Effect<A, E, R>,
+  permits?: ReadonlyMap<string, Semaphore.Semaphore>
 ): Effect.Effect<A, E | HarnessError, R> => {
   const { fallback, name, harness } = request.slot.profile
-  const first = attempt(request)
-  if (fallback === undefined) return first
-  return first.pipe(Effect.catchIf(
-    (error): error is E & HarnessError & { readonly kind: FallbackCause["kind"] } =>
-      error instanceof HarnessError && (error.kind === "auth" || error.kind === "quota" || error.kind === "vendor"),
-    (error) => attempt({ ...request, slot: { ...request.slot, profile: fallback } }, {
-      profile: name,
-      kind: error.kind,
-      detail: error.detail
+  const { timeout } = request
+  const withPermit = <B, X, Y>(actual: HarnessRequest, effect: Effect.Effect<B, X, Y>) =>
+    permits === undefined ? effect : permits.get(actual.slot.profile.harness)!.withPermit(effect)
+  if (fallback === undefined) return withPermit(request, attempt(request))
+
+  const first = withPermit(request, Effect.gen(function*() {
+    const started = timeout === null ? 0n : yield* Clock.monotonicTimeNanos
+    return yield* attempt(request).pipe(Effect.mapError((error) => ({ error, started })))
+  }))
+  return first.pipe(Effect.catch(({ error, started }): Effect.Effect<A, E | HarnessError, R> => {
+    if (!(error instanceof HarnessError) || (error.kind !== "auth" && error.kind !== "quota" && error.kind !== "vendor" && error.kind !== "incomplete-turn")) {
+      return Effect.fail(error)
+    }
+    const cause = { profile: name, kind: error.kind, detail: error.detail }
+    const backup = { ...request, slot: { ...request.slot, profile: fallback } }
+    return Effect.gen(function*() {
+      if (error.kind !== "incomplete-turn" || timeout === null) return yield* withPermit(backup, attempt(backup, cause))
+
+      const elapsed = Duration.nanos((yield* Clock.monotonicTimeNanos) - started)
+      const remaining = Duration.subtract(timeout, elapsed)
+      const expired = new HarnessError({ kind: "timeout", detail: `no result within the shared ${Duration.format(timeout)} session limit` })
+      if (!Duration.isPositive(remaining)) return yield* expired
+      // The fallback spends its remaining budget while waiting for the permit and while running.
+      return yield* withPermit(backup, attempt({ ...backup, timeout: null }, cause)).pipe(Effect.timeoutOrElse({
+        duration: remaining,
+        orElse: () => Effect.fail(expired)
+      }))
     }).pipe(Effect.mapError((second) =>
       // Without the primary's failure, a failed fallback reads as if the primary never ran.
       second instanceof HarnessError
@@ -26,5 +45,5 @@ export const runSession = <A, E, R>(
         })
         : second
     ))
-  ))
+  }))
 }

@@ -1,5 +1,6 @@
 import { afterAll, describe, expect, it } from "@effect/vitest"
-import { Effect, Layer } from "effect"
+import { Clock, Effect, Fiber, Layer } from "effect"
+import { TestClock } from "effect/testing"
 import { Client } from "@modelcontextprotocol/sdk/client/index.js"
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 import { createHash } from "node:crypto"
@@ -128,7 +129,11 @@ describe("reviewOnce", () => {
       expect(result.body).toContain(skipPage ? "Missing diff pages" : "All diff pages fetched")
     }).pipe(Effect.scoped))
 
-  for (const fixture of ["codex-noauth.jsonl", "codex-partial-connection-refused.synthetic.jsonl"]) {
+  for (const [fixture, failure] of [
+    ["codex-noauth.jsonl", "auth"],
+    ["codex-partial-connection-refused.synthetic.jsonl", "vendor"],
+    ["codex-partial-warning.synthetic.jsonl", "incomplete-turn"]
+  ] as const) {
     it.effect(`completes and reports a Claude fallback after the real Codex adapter reads ${fixture}`, () => Effect.gen(function*() {
       const codex = fakeCli(cliRepo.root, fixture, 1)
       const claude = fakeCli(cliRepo.root, "claude-review-success.synthetic.jsonl")
@@ -140,12 +145,102 @@ describe("reviewOnce", () => {
       const harness = makeHarness(configured.harnesses, { env: { ...apiEnv, ANTHROPIC_API_KEY: "synthetic-api-key" }, mcpLauncher: { command: "/opt/node", args: ["/opt/heron", "mcp-source"] } })
       const result = yield* reviewOnce(configured, { ref, triggeredBy: trigger, publish: false, full: false }).pipe(Effect.provide(Layer.mergeAll(forge.layer, Layer.succeed(Harness)(harness))))
       expect(result.review.verdict).toBe("PASS")
-      expect(result.review.sessions.map((s) => [s.slot.profile.name, s.slot.profile.harness, s.failure])).toEqual([["quick", "beta", fixture === "codex-noauth.jsonl" ? "auth" : "vendor"], ["deep", "alpha", null]])
+      expect(result.review.sessions.map((s) => [s.slot.profile.name, s.slot.profile.harness, s.failure])).toEqual([["quick", "beta", failure], ["deep", "alpha", null]])
       expect(result.body).toContain("claude\\-\u2060fallback (alpha)")
       expect(result.body).toContain("fell back from quick")
       expect(result.body).toContain("240 / 30 | $0.0200")
     }))
   }
+
+  it.effect("stays BLOCKED with both failures when a silent Codex exit is followed by another silent exit", () =>
+    Effect.gen(function*() {
+      const primary = fakeCli(cliRepo.root, "codex-partial-warning.synthetic.jsonl", 1)
+      const backup = fakeCli(cliRepo.root, "codex-partial-warning.synthetic.jsonl", 0)
+      const configured = configOf({ ...baseConfig,
+        harnesses: { alpha: { kind: "codex-cli", concurrency: 1, command: backup.bin }, beta: { kind: "codex-cli", concurrency: 1, command: primary.bin } },
+        profiles: { ...baseConfig.profiles, quick: { harness: "beta", model: "codex-model", effort: "high", fallback: "deep" } } })
+      const forge = fakeForge({ head: sha("a"), changes: [change("README.md")] })
+      const harness = makeHarness(configured.harnesses, { env: jobEnv })
+      const result = yield* reviewOnce(configured, { ref, triggeredBy: trigger, publish: false, full: false }).pipe(
+        Effect.provide(Layer.mergeAll(forge.layer, Layer.succeed(Harness)(harness))))
+      expect(result.review.verdict).toBe("BLOCKED")
+      expect(result.review.sessions.map((session) => [session.slot.profile.name, session.failure])).toEqual([
+        ["quick", "incomplete-turn"], ["deep", "incomplete-turn"]
+      ])
+      expect(result.review.outcome).toEqual({ kind: "incomplete", session: "reviewer",
+        reason: "incomplete-turn: Codex ended without completing the turn. Before this fallback, profile quick on harness beta failed with incomplete-turn: Codex ended without completing the turn" })
+      expect(result.body).toContain("fell back from quick")
+    }))
+
+  it.effect("names the silent exit if the fallback returns invalid review output", () =>
+    Effect.gen(function*() {
+      const forge = fakeForge({ head: sha("a"), changes: [change("README.md")] })
+      const harness = fakeHarness({ reviewer: (request) => request.slot.profile.name === "quick"
+        ? new HarnessError({ kind: "incomplete-turn", detail: "Codex ended without completing the turn" })
+        : { answer: "wrong schema" } })
+      const result = yield* reviewOnce(fallbackConfig(), { ref, triggeredBy: trigger, publish: false, full: false }).pipe(
+        Effect.provide(Layer.mergeAll(forge.layer, harness.layer)))
+      expect(result.review.verdict).toBe("BLOCKED")
+      expect(result.review.sessions.map((session) => session.failure)).toEqual(["incomplete-turn", "invalid-output"])
+      expect(result.review.outcome).toMatchObject({ kind: "incomplete",
+        reason: expect.stringMatching(/^output did not match its schema:[\s\S]*Codex ended without completing the turn$/) })
+    }))
+
+  it.effect("limits a fallback after a silent Codex exit to the original session budget", () =>
+    Effect.gen(function*() {
+      const configured = { ...fallbackConfig(), limits: { maxTurns: null, sessionTimeoutSeconds: 10 } }
+      const forge = fakeForge({ head: sha("a"), changes: [change("README.md")] })
+      const seen: Array<string> = []
+      const harness = Layer.succeed(Harness)({ run: (request) => Effect.gen(function*() {
+        seen.push(request.slot.profile.name)
+        yield* Effect.sleep("6 seconds")
+        if (request.slot.profile.name === "quick") {
+          return yield* new HarnessError({ kind: "incomplete-turn", detail: "Codex ended without completing the turn" })
+        }
+        return { output: reviewOut(), reportedModel: null, vendorSessionId: null, toolCalls: 0,
+          usage: { inputTokens: null, cachedInputTokens: null, outputTokens: null, reasoningTokens: null, costUsd: null } }
+      }) })
+      const fiber = yield* Effect.forkChild(reviewOnce(configured, { ref, triggeredBy: trigger, publish: false, full: false }).pipe(
+        Effect.provide(Layer.mergeAll(forge.layer, harness))))
+      yield* TestClock.adjust("12 seconds")
+      const result = yield* Fiber.join(fiber)
+      expect(seen).toEqual(["quick", "deep"])
+      expect(result.review.verdict).toBe("BLOCKED")
+      expect(result.review.outcome).toMatchObject({ kind: "incomplete", reason: expect.stringMatching(/^timeout: .*Codex ended without completing the turn$/) })
+      expect(result.review.sessions.map((session) => [session.durationMs, session.failure])).toEqual([[6000, "incomplete-turn"], [4000, "timeout"]])
+      expect(result.body).toContain("fell back from quick")
+    }))
+
+  it.effect("starts the Codex budget after acquiring the primary permit", () =>
+    Effect.gen(function*() {
+      const configured = configOf({ ...baseConfig, limits: { sessionTimeoutSeconds: 10 },
+        harnesses: { alpha: { kind: "claude-cli", concurrency: 1 }, beta: { kind: "codex-cli", concurrency: 1 } },
+        profiles: { ...baseConfig.profiles, quick: { harness: "beta", model: "codex-model", effort: "high", fallback: "deep" } } })
+      const forge = fakeForge({ head: sha("a"), changes: [change("src/app.ts")] })
+      const starts: Array<readonly [string, string, number]> = []
+      const harness = yield* Harness.pipe(Effect.provide(fakeHarness({
+        "gate.design": () => reviewOut(),
+        "gate.correctness": (request) => request.slot.profile.name === "quick"
+          ? new HarnessError({ kind: "incomplete-turn", detail: "Codex ended without completing the turn" })
+          : reviewOut(),
+        supervisor: keepAll({ added: [] })
+      }).layer))
+      const timed = Layer.succeed(Harness)({ run: (request) => Effect.gen(function*() {
+        const { id, profile } = request.slot
+        starts.push([id, profile.name, yield* Clock.currentTimeMillis])
+        if (id === "gate.design") yield* Effect.sleep("8 seconds")
+        if (id === "gate.correctness") yield* Effect.sleep(profile.name === "quick" ? "6 seconds" : "2 seconds")
+        return yield* harness.run(request)
+      }) })
+      const fiber = yield* Effect.forkChild(reviewOnce(configured, { ref, triggeredBy: trigger, publish: false, full: false }).pipe(
+        Effect.provide(Layer.mergeAll(forge.layer, timed))))
+      yield* TestClock.adjust("18 seconds")
+      const result = yield* Fiber.join(fiber)
+      expect(result.review.verdict).toBe("PASS")
+      expect(starts.filter(([id]) => id !== "supervisor")).toEqual([
+        ["gate.design", "quick", 0], ["gate.correctness", "quick", 8000], ["gate.correctness", "deep", 14000]
+      ])
+    }))
 
   it.effect("passes a Claude fallback whose call to a never-offered tool Claude Code refused, and names the tool in the report", () =>
     Effect.gen(function*() {

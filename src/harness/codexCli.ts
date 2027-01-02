@@ -143,7 +143,7 @@ export const foldCodexEvents = (events: ReadonlyArray<unknown>, redact: (text: s
   if (violation !== null) return failed("tool-violation", violation)
   const reason = failure ?? (completed ? null : lastError)
   if (reason !== null) return failed(classify(reason), clip(redact(reason)))
-  if (!completed) return failed("no-output", "Codex ended without completing the turn")
+  if (!completed) return failed("incomplete-turn", "Codex ended without completing the turn")
   if (message === null) return failed("no-output", "Codex returned no final message")
   let output: unknown
   try {
@@ -283,8 +283,7 @@ export const codexCli = (options: CodexCliOptions) => (request: HarnessRequest) 
         return yield* new HarnessError({ kind: folded.kind, detail: `stopped Codex at a 429 retry instead of waiting out the provider's Retry-After: ${folded.detail}`, ...accounting })
       }
       const transport = /connection refused|ECONNREFUSED|error sending request|connect(?:ion)? (?:error|failed)|network error|TLS handshake/i.test(run.stderr)
-      const incomplete = folded.kind === "no-output" && !run.events.some((e) => isRecord(e) && e["type"] === "turn.completed")
-      const providerFailure = incomplete && run.code !== 0 && (run.events.length === 0 || transport || classify(run.stderr) !== "vendor")
+      const providerFailure = folded.kind === "incomplete-turn" && run.code !== 0 && (run.events.length === 0 || transport || classify(run.stderr) !== "vendor")
       return yield* new HarnessError({
         kind: providerFailure ? classify(run.stderr) : folded.kind,
         detail: providerFailure ? `codex exited ${run.code}: ${clip(redact(run.stderr.trim() || run.text.join(" ")))}` : folded.detail,

@@ -177,7 +177,7 @@ export const envVars: ReadonlyArray<EnvVar> = [
   { name: "HERON_PROFILE_*_HARNESS", target: ["profiles", "*", "harness"], kind: "string", description: "Harness key of one profile." },
   { name: "HERON_PROFILE_*_MODEL", target: ["profiles", "*", "model"], kind: "string", description: "Model of one profile." },
   { name: "HERON_PROFILE_*_EFFORT", target: ["profiles", "*", "effort"], kind: "string", description: "Reasoning effort of one profile." },
-  { name: "HERON_PROFILE_*_FALLBACK", target: ["profiles", "*", "fallback"], kind: "string", description: "Terminal fallback profile on another harness key, used once for auth, quota or vendor failures." },
+  { name: "HERON_PROFILE_*_FALLBACK", target: ["profiles", "*", "fallback"], kind: "string", description: "Terminal fallback profile on another harness key, used once for auth, quota, vendor or a silent end to a Codex turn." },
   { name: "HERON_HARNESS_*_CONCURRENCY", target: ["harnesses", "*", "concurrency"], kind: "int", description: "Parallel sessions on one harness." },
   { name: "HERON_HARNESS_*_COMMAND", target: ["harnesses", "*", "command"], kind: "string", description: "Vendor CLI path for a claude-cli or codex-cli harness." },
   { name: "HERON_HARNESS_*_BASE_URL", target: ["harnesses", "*", "baseUrl"], kind: "string", description: "API base URL for an ai-sdk harness." },
