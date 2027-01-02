@@ -1,11 +1,19 @@
 import { afterAll, describe, expect, it } from "@effect/vitest"
 import { Effect, Layer } from "effect"
+import { Client } from "@modelcontextprotocol/sdk/client/index.js"
+import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
+import { createHash } from "node:crypto"
+import { writeFileSync } from "node:fs"
+import { join } from "node:path"
 import type { DiscussionId, NoteId, Review, UserId } from "../src/domain.ts"
 import { ForgeError, Harness, HarnessError, type HarnessRequest } from "../src/ports.ts"
+import { instructionsFor, packetText } from "../src/prompt.ts"
+import { classify, planFor } from "../src/policy.ts"
 import { parseMarker, parsePrior } from "../src/report.ts"
 import { reviewOnce } from "../src/review.ts"
 import { makeHarness } from "../src/harness/index.ts"
 import { foldClaudeEvents } from "../src/harness/claudeCli.ts"
+import { mcpSourceCommand } from "../src/harness/mcpSource.ts"
 import { fakeCli, makeRepo } from "./fixtures/harness/repo.ts"
 import { jobEnv } from "./fixtures/harness/request.ts"
 import { addedFile, baseConfig, change, configOf, fakeForge, fakeHarness, finding, keepAll, promptIds, reviewOut, type Script, sha } from "./fakes.ts"
@@ -33,6 +41,94 @@ const gated: Record<string, Script> = {
 }
 
 describe("reviewOnce", () => {
+  it.effect("keeps an oversized initial prompt under 900000 code units and blocks when the session skips its omitted patch", () =>
+    Effect.gen(function*() {
+      const diff = "+synthetic patch\n".repeat(75_000)
+      const forge = fakeForge({ head: sha("a"), changes: [{ ...change("README.md"), diff }, change("docs/usage.md")] })
+      const seen: Array<HarnessRequest> = []
+      const result = yield* run(forge, { reviewer: () => reviewOut() }, { publish: false, onRun: (r) => seen.push(r) })
+      const request = seen[0]!
+      expect(`${request.instructions}\n\n${request.prompt}`.length).toBeLessThanOrEqual(900_000)
+      expect(request.prompt).toContain('"README.md"')
+      expect(request.prompt).toContain(diff.length.toString())
+      expect(request.prompt).toContain("docs/usage.md")
+      expect(request.prompt).not.toContain(diff)
+      expect(result.review.verdict).toBe("BLOCKED")
+      expect(result.body).toContain("Missing diff pages")
+      expect(result.body).toContain("README.md")
+    }))
+
+  it.effect("sends the original instructions and packet exactly one code unit under the prompt limit", () =>
+    Effect.gen(function*() {
+      const original = change("README.md")
+      const forge = fakeForge({ head: sha("a"), changes: [original] })
+      const snapshot = yield* Effect.flatMap(Forge, (f) => f.snapshot(ref)).pipe(Effect.provide(forge.layer))
+      const plan = planFor(classify(config, snapshot.changes).lane)
+      if (plan.shape !== "single") throw new Error("the default test lane is single")
+      const instructions = instructionsFor(plan.reviewer, config.policy, false)
+      const available = 899_999 - (instructions + "\n\n" + packetText(snapshot, null, [])).length
+      const changes = [{ ...original, diff: original.diff + "x".repeat(available) }]
+      const padded = fakeForge({ head: sha("a"), changes })
+      const seen: Array<HarnessRequest> = []
+      const result = yield* run(padded, { reviewer: () => reviewOut() }, { publish: false, onRun: (r) => seen.push(r) })
+      expect(result.review.verdict).toBe("PASS")
+      expect(seen[0]?.instructions).toBe(instructions)
+      expect(seen[0]?.prompt).toBe(packetText({ ...snapshot, changes }, null, []))
+      const sent = `${seen[0]?.instructions}\n\n${seen[0]?.prompt}`
+      expect(sent.length).toBe(899_999)
+      // Canonical output of the pre-budget assembler for this fixture.
+      expect(createHash("sha256").update(sent).digest("hex")).toBe("f3042798e214b57946bc2abeb1c77c3e1f2dbbfc74478d404ceb14781b9c5b21")
+    }))
+
+  for (const skipPage of [false, true]) it.live(`accounts for ${skipPage ? "a gap in" : "every page of"} a large patch served by the CLI source tool`, () =>
+    Effect.gen(function*() {
+      const path = "docs/large[1].md"
+      const line = "Synthetic content 😀 ".repeat(55_000)
+      const diff = `@@ -0,0 +1 @@\n+${line}\n`
+      const repo = yield* Effect.acquireRelease(Effect.sync(() => makeRepo(() => ({ [path]: line + "\n" }))), (r) => Effect.sync(r.cleanup))
+      const changes = [{ ...change(path, "added"), diff }, change("docs/usage.md")]
+      const forge = fakeForge({ head: repo.source.commits.source, changes, checkout: repo.source })
+      const harness = Layer.succeed(Harness)({ run: (request) => Effect.promise(async () => {
+        expect(request.prompt).toContain(`path ${JSON.stringify(path)}`)
+        expect(request.prompt).toContain("docs/usage.md")
+        expect(request.prompt).not.toContain(line)
+        const discussions = join(repo.root, "discussions.json")
+        writeFileSync(discussions, JSON.stringify(request.discussions))
+        const launcher = mcpSourceCommand(
+          { command: process.execPath, args: [join(import.meta.dirname, "fixtures/harness/mcp-entry.ts")] },
+          request.source,
+          discussions
+        )
+        const client = new Client({ name: "scripted-reviewer", version: "0.0.0" })
+        await client.connect(new StdioClientTransport({ command: launcher.command, args: [...launcher.args], stderr: "ignore" }))
+        let toolCalls = 0
+        try {
+          const parts: Array<string> = []
+          let offset: number | null = 0
+          while (offset !== null) {
+            const result = await client.callTool({ name: "git_diff", arguments: { path, pageBy: "characters", offset } })
+            if (result.isError || !Array.isArray(result.content) || result.content[0]?.type !== "text") throw new Error(JSON.stringify(result))
+            const page = JSON.parse(result.content[0].text) as { next: number | null; text: string }
+            parts.push(page.text)
+            // Reach the very last page even when the session skipped part of the patch.
+            offset = skipPage && toolCalls === 0 && page.next !== null ? page.next + 20 : page.next
+            toolCalls++
+          }
+          expect(parts.join("").endsWith(diff)).toBe(!skipPage)
+          expect(toolCalls).toBeGreaterThan(1)
+        } finally {
+          await client.close()
+        }
+        return { output: reviewOut(), reportedModel: null, vendorSessionId: null, usage: { inputTokens: null, outputTokens: null, cachedInputTokens: null, reasoningTokens: null, costUsd: null }, toolCalls }
+      }) })
+      const result = yield* reviewOnce(config, { ref, triggeredBy: trigger, publish: false, full: false }).pipe(
+        Effect.provide(Layer.mergeAll(forge.layer, harness))
+      )
+      expect(result.review.verdict).toBe(skipPage ? "BLOCKED" : "PASS")
+      expect(result.review.sessions[0]?.patchCoverage).toEqual([{ path, characters: diff.length, fetched: !skipPage }])
+      expect(result.body).toContain(skipPage ? "Missing diff pages" : "All diff pages fetched")
+    }).pipe(Effect.scoped))
+
   for (const fixture of ["codex-noauth.jsonl", "codex-partial-connection-refused.synthetic.jsonl"]) {
     it.effect(`completes and reports a Claude fallback after the real Codex adapter reads ${fixture}`, () => Effect.gen(function*() {
       const codex = fakeCli(cliRepo.root, fixture, 1)

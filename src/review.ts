@@ -13,6 +13,7 @@ import {
   type MrSnapshot,
   type Outcome,
   outputJsonSchema,
+  type PatchCoverage,
   type Rereview,
   type Review,
   type ReviewPlan,
@@ -29,6 +30,7 @@ import {
   type UserId
 } from "./domain.ts"
 import { anchorAt, withinDiff } from "./diff.ts"
+import { withPatchPages } from "./patchPages.ts"
 import {
   admits,
   applySynthesis,
@@ -47,7 +49,7 @@ import {
   verdictOf
 } from "./policy.ts"
 import { Forge, Harness, HarnessError, Memory, type Noteable, type SourceCheckout } from "./ports.ts"
-import { earlierText, findingsText, instructionsFor, packetText } from "./prompt.ts"
+import { earlierText, findingsText, instructionsFor, preparePrompt, reviewPacket } from "./prompt.ts"
 import { renderCleared, renderReport, renderThread } from "./report.ts"
 import { runSession } from "./session.ts"
 
@@ -63,7 +65,11 @@ export class NotAdmitted extends Schema.TaggedError<NotAdmitted>()("NotAdmitted"
 
 const noUsage: Usage = { inputTokens: null, cachedInputTokens: null, outputTokens: null, reasoningTokens: null, costUsd: null }
 
-class SessionFailed extends Data.TaggedError("SessionFailed")<{ readonly session: SessionId; readonly reason: string }> {}
+class SessionFailed extends Data.TaggedError("SessionFailed")<{
+  readonly session: SessionId
+  readonly reason: string
+  readonly failure?: "missing-diff-pages"
+}> {}
 
 export interface ReviewRequest {
   readonly ref: MrRef
@@ -107,37 +113,54 @@ const execute = Effect.fn("execute")(function*(
   for (const [key, h] of Object.entries(config.harnesses)) permits.set(key, yield* Semaphore.make(h.concurrency))
   const sessions: Array<SessionRecord> = []
   const warnings = new Set<string>()
-  const packet = packetText(snapshot, rereview, memory?.kind === "recalled" ? memory.entries : [])
+  const packet = reviewPacket(snapshot, rereview, memory?.kind === "recalled" ? memory.entries : [])
   const earlier = rereview?.earlier ?? []
-  const withEarlier = (prompt: string, adds: boolean) => rereview === null ? prompt : `${prompt}\n\n${earlierText(rereview, adds)}`
+  const earlierSections = (adds: boolean) => rereview === null ? [] : [earlierText(rereview, adds)]
   const unitsFor = (slot: Slot) => skillsFor(slot, config.skills, snapshot.changes)
   const namesFor = (slot: Slot) => [...new Set(unitsFor(slot).map((unit) => unit.skill))]
 
-  const run = <S extends Schema.ConstraintDecoder<unknown>>(slot: Slot, schema: S, prompt: string) =>
-    runSession({
+  const run = <S extends Schema.ConstraintDecoder<unknown>>(slot: Slot, schema: S, sections: ReadonlyArray<string> = []) => {
+    const instructions = instructionsFor(slot, config.policy, memory !== null, unitsFor(slot))
+    const prepared = preparePrompt(instructions, packet, sections)
+    if (!prepared.ok) return Effect.fail(new SessionFailed({ session: slot.id, reason: prepared.reason }))
+    return runSession({
         slot,
-        instructions: instructionsFor(slot, config.policy, memory !== null, unitsFor(slot)),
-        prompt,
+        instructions,
+        prompt: prepared.prompt,
         source,
         discussions,
         outputSchema: outputJsonSchema(schema),
         maxTurns: config.limits.maxTurns,
         timeout: config.limits.sessionTimeoutSeconds === null ? null : Duration.seconds(config.limits.sessionTimeoutSeconds)
-      }, (actual, fallback) => Effect.gen(function*() {
+      }, (actual, fallback) => withPatchPages(source, prepared, (tracked, coverage) => Effect.gen(function*() {
         const started = yield* Clock.currentTimeMillis
         let accounting: HarnessAccounting | undefined
         let refusedTools: ReadonlyArray<string> | undefined
+        let patchCoverage: ReadonlyArray<PatchCoverage> | undefined
         return yield* Effect.gen(function*() {
-          const result = yield* harness.run({ ...actual, onAccounting: (current) => { accounting = current } }).pipe(Effect.tapError((e) => Effect.sync(() => { accounting = e.accounting ?? accounting })))
+          const result = yield* harness.run({ ...actual, source: tracked, onAccounting: (current) => { accounting = current } }).pipe(Effect.tapError((e) => Effect.sync(() => { accounting = e.accounting ?? accounting })))
           accounting = result
           refusedTools = result.refusedTools
           if (result.limitWarning !== undefined) warnings.add(result.limitWarning)
+          patchCoverage = coverage()
+          const missing = patchCoverage.filter((patch) => !patch.fetched).length
+          if (missing > 0) {
+            return yield* new SessionFailed({
+              session: slot.id,
+              failure: "missing-diff-pages",
+              reason: `Missing diff pages for ${missing} omitted ${missing === 1 ? "patch" : "patches"}. See REVIEW CHECKS.`
+            })
+          }
           return yield* Schema.decodeUnknownEffect(schema, { onExcessProperty: "error" })(result.output).pipe(
             Effect.mapError((e) => new SessionFailed({ session: slot.id, reason: `output did not match its schema: ${e.message}` }))
           )
         }).pipe(Effect.onExit((exit) => Effect.map(Clock.currentTimeMillis, (now) => {
           const error = Exit.isFailure(exit) ? Cause.findErrorOption(exit.cause) : Option.none()
-          const failure = Exit.isSuccess(exit) ? null : Option.isNone(error) ? "interrupted" : error.value instanceof HarnessError ? error.value.kind : "invalid-output"
+          const failure = Exit.isSuccess(exit) ? null
+            : Option.isNone(error) ? "interrupted"
+            : error.value instanceof HarnessError ? error.value.kind
+            : error.value.failure ?? "invalid-output"
+          const patches = patchCoverage ?? coverage()
           sessions.push({
             slot: actual.slot,
             reportedModel: accounting?.reportedModel ?? null,
@@ -148,12 +171,14 @@ const execute = Effect.fn("execute")(function*(
             durationMs: now - started,
             failure,
             ...(fallback === undefined ? {} : { fallback }),
-            ...(refusedTools === undefined ? {} : { refusedTools })
+            ...(refusedTools === undefined ? {} : { refusedTools }),
+            ...(patches.length === 0 ? {} : { patchCoverage: patches })
           })
         })))
-      }).pipe(permits.get(actual.slot.profile.harness)!.withPermits(1))).pipe(
+      })).pipe(permits.get(actual.slot.profile.harness)!.withPermits(1))).pipe(
         Effect.mapError((e) => e instanceof SessionFailed ? e : new SessionFailed({ session: slot.id, reason: e.message }))
       )
+  }
 
   const rulingsOf = (inputs: ReadonlyArray<Finding>, out: Parameters<typeof applySynthesis>[1], slot: Slot): ReadonlyArray<Ruling> =>
     out.decisions.map((d) => ({ by: slot.id, finding: inputs.find((f) => f.id === d.id)!, ruling: d.ruling, reason: d.reason }))
@@ -171,12 +196,12 @@ const execute = Effect.fn("execute")(function*(
   const runBranch = (branch: Branch, last: boolean) =>
     Effect.gen(function*() {
       const outputs = yield* Effect.forEach(branch.gates, (slot) =>
-        run(slot, reviewOutput(slot.gates, true, namesFor(slot)), packet).pipe(Effect.map((out) => ({ slot, out }))), { concurrency: "unbounded" })
+        run(slot, reviewOutput(slot.gates, true, namesFor(slot))).pipe(Effect.map((out) => ({ slot, out }))), { concurrency: "unbounded" })
       const found = outputs.flatMap(({ out, slot }) => assignIds(slot.id, out.findings))
       const inputs = last ? [...found, ...earlier] : found
       const sup = branch.supervisor
-      const gateFindings = `${packet}\n\n${findingsText("Gate findings", found)}`
-      const out = yield* run(sup, synthesisOutput(sup.gates, "supervisor", namesFor(sup)), last ? withEarlier(gateFindings, false) : gateFindings)
+      const sections = [findingsText("Gate findings", found), ...(last ? earlierSections(false) : [])]
+      const out = yield* run(sup, synthesisOutput(sup.gates, "supervisor", namesFor(sup)), sections)
       return {
         summary: out.summary,
         findings: yield* synthesize(inputs, out, sup),
@@ -190,10 +215,10 @@ const execute = Effect.fn("execute")(function*(
       case "single": {
         const reviewer = plan.reviewer
         if (rereview === null) {
-          const out = yield* run(reviewer, reviewOutput(reviewer.gates, false, namesFor(reviewer)), packet)
+          const out = yield* run(reviewer, reviewOutput(reviewer.gates, false, namesFor(reviewer)))
           return { summary: out.summary, findings: assignIds(reviewer.id, out.findings), rulings: [], limitations: out.limitations }
         }
-        const out = yield* run(reviewer, synthesisOutput(reviewer.gates, "supervisor", namesFor(reviewer)), withEarlier(packet, true))
+        const out = yield* run(reviewer, synthesisOutput(reviewer.gates, "supervisor", namesFor(reviewer)), earlierSections(true))
         return {
           summary: out.summary,
           findings: yield* synthesize(earlier, out, reviewer),
@@ -208,8 +233,8 @@ const execute = Effect.fn("execute")(function*(
         const found = [...b1.findings, ...b2.findings]
         const inputs = [...found, ...earlier]
         const judge = plan.judge
-        const prompt = [packet, `## Branch 1 summary\n\n${b1.summary}`, `## Branch 2 summary\n\n${b2.summary}`, findingsText("Branch findings", found)].join("\n\n")
-        const out = yield* run(judge, synthesisOutput(judge.gates, "judge", namesFor(judge)), withEarlier(prompt, false))
+        const sections = [`## Branch 1 summary\n\n${b1.summary}`, `## Branch 2 summary\n\n${b2.summary}`, findingsText("Branch findings", found), ...earlierSections(false)]
+        const out = yield* run(judge, synthesisOutput(judge.gates, "judge", namesFor(judge)), sections)
         return {
           summary: out.summary,
           findings: yield* synthesize(inputs, out, judge),

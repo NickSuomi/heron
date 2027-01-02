@@ -7,6 +7,7 @@ import {
   type LocatedFinding,
   type Marker,
   type MemoryUse,
+  type PatchCoverage,
   PriorReview,
   type Review,
   type RulingKind,
@@ -281,6 +282,9 @@ const memoryLine = (memory: MemoryUse | null): ReadonlyArray<string> =>
 const details = (title: string, body: ReadonlyArray<string>): string =>
   `<details>\n<summary>${title}</summary>\n\n${body.join("\n")}\n\n</details>`
 
+const patchCoverageLines = (patches: ReadonlyArray<PatchCoverage>): ReadonlyArray<string> =>
+  patches.map((p) => `- ${p.fetched ? "All diff pages fetched" : "Missing diff pages"} for ${code(p.path)} (${tokens(p.characters)} characters).`)
+
 /** Said once in every report, so no session lists it as a limitation. */
 export const SCOPE_LINE = "Heron reviews by reading the source and target branches. It does not run tests, the app, a browser or a device."
 
@@ -346,6 +350,10 @@ export const renderReport = (review: Review, threads: ThreadReport = noThreads):
     }
     const limitations = [...new Set(outcome.limitations)]
     if (limitations.length > 0) checks.push("", "Not checked:", "", ...limitations.map((l) => `- ${inline(l)}`))
+  }
+  for (const session of sessions) {
+    if (session.patchCoverage === undefined) continue
+    checks.push("", `Patches omitted from the prompt for ${code(session.slot.id)} (profile ${code(session.slot.profile.name)}).`, "", ...patchCoverageLines(session.patchCoverage))
   }
   const matched = review.classification.matched
   checks.push(
@@ -540,9 +548,10 @@ export const renderConfiguration = (config: Config): string => {
 }
 
 /** The answer to a question, as model text through the renderer, then Heron's own last line. */
-export const renderAnswer = (head: Sha, answer: string): string => {
+export const renderAnswer = (head: Sha, answer: string, patchCoverage: ReadonlyArray<PatchCoverage> = []): string => {
   const body = markdown(blocksOf(answer))
-  return `${body === "" ? "Heron has no answer." : body}\n\nHeron's answer from the code at ${code(short(head))}. Heron reads the code and runs nothing.\n`
+  const coverage = patchCoverage.length === 0 ? "" : `\n\n${patchCoverageLines(patchCoverage).join("\n")}`
+  return `${body === "" ? "Heron has no answer." : body}${coverage}\n\nHeron's answer from the code at ${code(short(head))}. Heron reads the code and runs nothing.\n`
 }
 
 export const renderReviewed = (verdict: Verdict, head: Sha, report: string | null): string =>

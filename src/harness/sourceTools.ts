@@ -5,6 +5,7 @@ import { join, posix, relative } from "node:path"
 import { Effect } from "effect"
 import { z } from "zod"
 import type { Discussions } from "../domain.ts"
+import { recordPatchPage } from "../patchPages.ts"
 import { type SourceCheckout, TREE_REFS, type TreeRef } from "../ports.ts"
 import { displayPath, isReadable, type LspClient, LspPool } from "./tools/lsp.ts"
 import { fail, linesOf, page, runTool, SourceError } from "./tools/process.ts"
@@ -183,13 +184,16 @@ const blameInput = {
   offset: offsetInput,
   limit: limitInput(2000)
 }
+const DIFF_PAGE_CHARS = 16_000
 const diffInput = {
-  from: z.enum(TREE_REFS).default("base"),
+  from: z.enum([...TREE_REFS, "previous"]).default("base").describe("Start commit: base, source, target or previous (when a re-review prompt omits patches)"),
   to: z.enum(TREE_REFS).default("source"),
   path: z.string().optional().describe("Limit the diff to this repository-relative path"),
+  oldPath: z.string().optional().describe("The old path of a renamed file, when listed with the path in the prompt"),
   stat: z.boolean().default(false).describe("Return a per-file summary instead of the patch"),
+  pageBy: z.enum(["lines", "characters"]).default("lines").describe("Use characters for a bounded text page, including patches with very long lines"),
   offset: offsetInput,
-  limit: limitInput(2000)
+  limit: z.number().int().min(1).optional().describe(`Maximum items per page. Defaults to 2000 lines in line mode and up to ${DIFF_PAGE_CHARS} code units in character mode`)
 }
 
 type Args<S extends z.ZodRawShape> = z.infer<z.ZodObject<S>>
@@ -604,13 +608,33 @@ const gitBlame = (ctx: ToolContext, a: Args<typeof blameInput>) =>
   })
 
 const gitDiff = (ctx: ToolContext, a: Args<typeof diffInput>) =>
-  gitLines(
-    ctx,
-    ["diff", "--no-ext-diff", "--no-textconv", "--no-color", "--find-renames", ...(a.stat ? ["--stat=200"] : []), commitOf(ctx, a.from), commitOf(ctx, a.to), ...pathArgs(a.path)],
-    "diff",
-    a.offset,
-    a.limit
-  )
+  Effect.gen(function*() {
+    const tracking = ctx.checkout.patchPages
+    const from = a.from === "previous" ? tracking?.previous : commitOf(ctx, a.from)
+    if (from == null) return yield* fail("previous is only available when a re-review prompt omits patches")
+    const path = a.path ? repoPath(a.path) : null
+    const oldPath = a.oldPath ? repoPath(a.oldPath) : null
+    if (oldPath !== null && path === null) return yield* fail("oldPath requires path")
+    const args = [
+      "diff", "--no-ext-diff", "--no-textconv", "--no-color", "--find-renames", ...(a.stat ? ["--stat=200"] : []),
+      from, commitOf(ctx, a.to), ...(path === null ? [] : ["--", `:(literal)${path}`, ...(oldPath === null ? [] : [`:(literal)${oldPath}`])])
+    ]
+    if (a.pageBy === "lines") return yield* gitLines(ctx, args, "diff", a.offset, a.limit ?? 2000)
+
+    const out = yield* git(ctx, args)
+    if (out.code !== 0) return yield* fail(`diff: ${treeError(ctx, out.stderr) || `git exited ${out.code}`}`)
+    const total = out.stdout.length
+    const limit = Math.min(a.limit ?? DIFF_PAGE_CHARS, DIFF_PAGE_CHARS)
+    let end = Math.min(a.offset + limit, total)
+    // Keep a surrogate pair together at a page boundary.
+    const unit = out.stdout.charCodeAt(end)
+    if (unit >= 0xdc00 && unit <= 0xdfff) end++
+    if (tracking !== undefined && !a.stat && a.from === (tracking.previous === null ? "base" : "previous") &&
+      a.to === "source" && path !== null && end > a.offset) {
+      recordPatchPage(tracking.journal, { path, oldPath, offset: a.offset, end, total })
+    }
+    return { total, offset: a.offset, next: end < total ? end : null, text: out.stdout.slice(a.offset, end) }
+  })
 
 // Language-server tools.
 
@@ -885,7 +909,7 @@ export const sourceTools: ReadonlyArray<SourceTool> = [
   define("git_blame", `Who last changed each line of a file at one commit, optionally for a line range. ${PAGED}`, blameInput, gitBlame),
   define(
     "git_diff",
-    `The diff between two of base, source and target, optionally for one path or as a per-file summary. base to source is the merge request's change. ${PAGED}`,
+    `The diff between two commits, optionally for one path or as a per-file summary. base to source is the merge request's change. For an omitted patch, use the path and comparison in the prompt with pageBy set to characters. ${PAGED}`,
     diffInput,
     gitDiff
   ),

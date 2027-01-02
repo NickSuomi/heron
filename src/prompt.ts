@@ -1,5 +1,8 @@
-import { type Change, type Comment, type Finding, MAX_SUGGESTION_LINES, type MemoryEntry, type MrSnapshot, type Rereview, type Role, type Slot } from "./domain.ts"
+import { type Change, type Comment, type Finding, MAX_SUGGESTION_LINES, type MemoryEntry, type MrSnapshot, type Rereview, type Role, type Sha, type Slot } from "./domain.ts"
 import type { SkillUnit } from "./config.ts"
+
+/** UTF-16 code units, a conservative character count with room below Codex's 1,048,576-character ceiling. */
+export const MAX_SESSION_PROMPT = 900_000
 
 const roleText: Readonly<Record<Role, string>> = {
   reviewer: "You review one GitLab merge request against every gate below. Return findings only; Heron derives the verdict from them. A blocker is a defect the author must fix before merging; anything else is advisory. Anchor each finding to a file and line at the reviewed head when one exists.",
@@ -93,15 +96,14 @@ export const instructionsFor = (slot: Slot, policy: ReadonlyArray<string>, memor
     ])
   ].join("\n\n")
 
-/** The review packet, then the thread and the question as JSON strings, so their text cannot pose as Heron's own headings. */
-export const questionText = (s: MrSnapshot, thread: ReadonlyArray<Comment>, question: string): string =>
+/** The thread and question follow the packet as JSON strings, so they cannot pose as Heron's own headings. */
+export const questionSections = (thread: ReadonlyArray<Comment>, question: string): ReadonlyArray<string> =>
   [
-    packetText(s, null, []),
     "## The thread (untrusted)",
     `\`\`\`json\n${JSON.stringify(thread.map((n) => ({ author: n.author, createdAt: n.createdAt, body: n.body })), null, 2)}\n\`\`\``,
     "## The question (untrusted)",
     `\`\`\`json\n${JSON.stringify(question)}\n\`\`\``
-  ].join("\n\n")
+  ]
 
 /** A fence longer than any backtick run in `text`, so the text cannot close it. */
 const fence = (text: string) => "`".repeat(Math.max(3, ...[...text.matchAll(/`+/g)].map((m) => m[0].length + 1)))
@@ -129,19 +131,13 @@ const pipelineText = (s: MrSnapshot): ReadonlyArray<string> => {
   ]
 }
 
-const changesText = (changes: ReadonlyArray<Change>): ReadonlyArray<string> =>
-  changes.map((c) =>
-    `### ${c.status} \`${c.path}\`${c.oldPath !== null && c.oldPath !== c.path ? ` (from \`${c.oldPath}\`)` : ""}\n\n\`\`\`diff\n${c.diff}\n\`\`\``
-  )
+const changeText = (c: Change): string =>
+  `### ${c.status} \`${c.path}\`${c.oldPath !== null && c.oldPath !== c.path ? ` (from \`${c.oldPath}\`)` : ""}\n\n\`\`\`diff\n${c.diff}\n\`\`\``
 
-/** A re-review shows the changes since the earlier review in full and lists the rest of the merge request by path. */
-const rereviewText = (s: MrSnapshot, r: Rereview): ReadonlyArray<string> => [
+const rereviewHeading = (r: Rereview): ReadonlyArray<string> => [
   "## Re-review",
   `Heron reviewed this merge request at \`${r.from}\`. Since then the source branch only gained commits, and the target branch did not move. Review what those commits change (\`git_diff\` from \`${r.from}\` to \`source\`), and read any other code you need to judge it.`,
-  `## Changes since \`${r.from}\``,
-  ...(r.changes.length === 0 ? ["(no file changed)"] : changesText(r.changes)),
-  "## Paths the merge request changes",
-  s.changes.map((c) => `- \`${c.path}\``).join("\n")
+  `## Changes since \`${r.from}\``
 ]
 
 /** The fields a memory shows; any other metadata the store holds stays out. */
@@ -166,8 +162,15 @@ const memoryText = (entries: ReadonlyArray<MemoryEntry>): ReadonlyArray<string> 
   ]
 }
 
-export const packetText = (s: MrSnapshot, rereview: Rereview | null, memory: ReadonlyArray<MemoryEntry>): string =>
-  [
+interface PromptPacket {
+  readonly before: ReadonlyArray<string>
+  readonly changes: ReadonlyArray<Change>
+  readonly after: ReadonlyArray<string>
+  readonly previous: Sha | null
+}
+
+export const reviewPacket = (s: MrSnapshot, rereview: Rereview | null, memory: ReadonlyArray<MemoryEntry>): PromptPacket => ({
+  before: [
     `# Merge request !${s.ref.iid}: ${s.title}`,
     `Author: ${s.author}. Branch \`${s.sourceBranch}\` into \`${s.targetBranch}\`.`,
     `Commits: source (head) \`${s.revision.head}\`, target (\`${s.targetBranch}\` tip) \`${s.revision.start}\`, base (merge base) \`${s.revision.base}\`.`,
@@ -176,8 +179,62 @@ export const packetText = (s: MrSnapshot, rereview: Rereview | null, memory: Rea
     ...issuesText(s),
     ...pipelineText(s),
     ...memoryText(memory),
-    ...(rereview === null ? ["## Changes", ...changesText(s.changes)] : rereviewText(s, rereview))
-  ].join("\n\n")
+    ...(rereview === null ? ["## Changes"] : rereviewHeading(rereview))
+  ],
+  changes: rereview?.changes ?? s.changes,
+  after: rereview === null ? [] : [
+    ...(rereview.changes.length === 0 ? ["(no file changed)"] : []),
+    "## Paths the merge request changes",
+    s.changes.map((c) => `- \`${c.path}\``).join("\n")
+  ],
+  previous: rereview?.from ?? null
+})
+
+const joinSections = (sections: ReadonlyArray<string>): string => sections.join("\n\n")
+
+export const packetText = (s: MrSnapshot, rereview: Rereview | null, memory: ReadonlyArray<MemoryEntry>): string => {
+  const { before, changes, after } = reviewPacket(s, rereview, memory)
+  return joinSections([...before, ...changes.map(changeText), ...after])
+}
+
+export interface OmittedPatch {
+  readonly path: string
+  readonly oldPath: string | null
+  readonly characters: number
+}
+
+export type PreparedPrompt =
+  | { readonly ok: true; readonly prompt: string; readonly omitted: ReadonlyArray<OmittedPatch>; readonly previous: Sha | null }
+  | { readonly ok: false; readonly reason: string }
+
+/** Size the exact instructions and packet, including the separator and any question or synthesis sections. */
+export const preparePrompt = (instructions: string, packet: PromptPacket, tail: ReadonlyArray<string> = []): PreparedPrompt => {
+  const { before, changes, after, previous } = packet
+  const patches = changes.map(changeText)
+  let length = [...before, ...patches, ...after, ...tail].reduce((n, section) => n + section.length + 2, instructions.length)
+  const omitted: Array<OmittedPatch> = []
+  if (length <= MAX_SESSION_PROMPT) return { ok: true, prompt: joinSections([...before, ...patches, ...after, ...tail]), omitted, previous }
+
+  const from = previous === null ? "base" : "previous"
+  const paging = `Read every patch marked "Patch omitted" using \`git_diff\` with \`from: "${from}", to: "source", pageBy: "characters"\` and the listed \`path\` and \`oldPath\` if present. Start at offset 0. Call again with each returned \`next\` offset until it is null. Heron checks that the tool served every page before accepting your response.`
+  length += paging.length + 2
+  const largestFirst = changes.map((change, index) => ({ change, index }))
+    .sort((a, b) => b.change.diff.length - a.change.diff.length || a.index - b.index)
+  for (const { change, index } of largestFirst) {
+    const oldPath = change.oldPath === change.path ? null : change.oldPath
+    const patch = { path: change.path, oldPath, characters: change.diff.length }
+    const entry = `Patch omitted (${change.status}, ${patch.characters} characters): path ${JSON.stringify(patch.path)}${oldPath === null ? "" : `, oldPath ${JSON.stringify(oldPath)}`}`
+    const saved = patches[index]!.length - entry.length
+    if (saved <= 0) continue
+    patches[index] = entry
+    omitted.push(patch)
+    length -= saved
+    if (length <= MAX_SESSION_PROMPT) {
+      return { ok: true, prompt: joinSections([...before, paging, ...patches, ...after, ...tail]), omitted, previous }
+    }
+  }
+  return { ok: false, reason: `The session prompt still needs ${length.toLocaleString("en-US")} code units after moving patches out. The limit is ${MAX_SESSION_PROMPT.toLocaleString("en-US")}. The session did not start.` }
+}
 
 const findingsJson = (findings: ReadonlyArray<Finding>): string =>
   `\`\`\`json\n${

@@ -23,17 +23,28 @@ export const parseMcpSourceArgs = (argv: ReadonlyArray<string>): SourceCheckout 
   } catch {
     throw new Error("mcp-source: --checkout is not JSON")
   }
-  const c = parsed as { gitDir?: unknown; commits?: Record<string, unknown>; trees?: Record<string, unknown> }
+  const c = parsed as {
+    gitDir?: unknown
+    commits?: Record<string, unknown>
+    trees?: Record<string, unknown>
+    patchPages?: { journal?: unknown; previous?: unknown } | null
+  }
   if (typeof c.gitDir !== "string") throw new Error("mcp-source: --checkout has no gitDir")
   for (const ref of TREE_REFS) {
     const commit = c.commits?.[ref]
     if (typeof commit !== "string" || !SHA.test(commit)) throw new Error(`mcp-source: commit ${ref} must be a 40-character hex SHA`)
     if (typeof c.trees?.[ref] !== "string") throw new Error(`mcp-source: --checkout has no ${ref} tree`)
   }
+  const pages = c.patchPages
+  if (pages !== undefined && (pages === null || typeof pages.journal !== "string" ||
+    (pages.previous !== null && (typeof pages.previous !== "string" || !SHA.test(pages.previous))))) {
+    throw new Error("mcp-source: --checkout has invalid patch paging metadata")
+  }
   return {
     gitDir: c.gitDir,
     commits: Object.fromEntries(TREE_REFS.map((r) => [r, c.commits![r] as Sha])) as SourceCheckout["commits"],
-    trees: Object.fromEntries(TREE_REFS.map((r) => [r, c.trees![r] as string])) as SourceCheckout["trees"]
+    trees: Object.fromEntries(TREE_REFS.map((r) => [r, c.trees![r] as string])) as SourceCheckout["trees"],
+    ...(pages === undefined ? {} : { patchPages: { journal: pages.journal as string, previous: pages.previous as Sha | null } })
   }
 }
 

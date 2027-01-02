@@ -122,6 +122,8 @@ Use `heron poll --mr 7 --since-minutes 60` to poll only merge request !7. It mus
 
 **Supervisor and judge.** The supervisor, or the judge in a dual lane, rules `keep`, `keep as advisory` or `drop` on each finding and gives a reason. No ruling raises a finding to blocker; a supervisor that finds a blocker adds it as its own finding. Heron then computes the verdict from the kept findings in plain functions in [`src/policy.ts`](src/policy.ts).
 
+**Large changes.** Heron counts the instructions and the full prompt together before starting each session. The shared limit is 900,000 UTF-16 code units, below Codex's 1,048,576-character ceiling. Heron moves the largest patches out first and lists their paths and sizes in the prompt. The session fetches them with `git_diff` in bounded pages. REVIEW CHECKS shows which omitted patches each attempt fetched in full. An attempt that returns a review with missing pages blocks the review. If the remaining context and patch list still exceed the limit, Heron reports the size and does not start the session.
+
 ### Blocker threads
 
 Each blocker gets a discussion at its file and line, if that line is part of the merge request diff. A blocker on any other line stays in the note only. Advisories never get a thread. A later review that keeps the blocker updates the same thread, and reopens it if a person resolved it. When the blocker is gone, Heron replies with the head it reviewed and resolves the thread. Heron touches only threads its bot user started, never a person's reply.
