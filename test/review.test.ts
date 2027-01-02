@@ -4,7 +4,7 @@ import { TestClock } from "effect/testing"
 import { Client } from "@modelcontextprotocol/sdk/client/index.js"
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 import { createHash } from "node:crypto"
-import { writeFileSync } from "node:fs"
+import { readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import type { DiscussionId, NoteId, Review, UserId } from "../src/domain.ts"
 import { ForgeError, Harness, HarnessError, type HarnessRequest } from "../src/ports.ts"
@@ -15,7 +15,8 @@ import { reviewOnce } from "../src/review.ts"
 import { makeHarness } from "../src/harness/index.ts"
 import { foldClaudeEvents } from "../src/harness/claudeCli.ts"
 import { mcpSourceCommand } from "../src/harness/mcpSource.ts"
-import { fakeCli, makeRepo } from "./fixtures/harness/repo.ts"
+import { recordPatchPage } from "../src/patchPages.ts"
+import { type Captured, fakeCli, makeRepo } from "./fixtures/harness/repo.ts"
 import { jobEnv } from "./fixtures/harness/request.ts"
 import { addedFile, baseConfig, change, configOf, fakeForge, fakeHarness, finding, keepAll, promptIds, reviewOut, type Script, sha, snapshotAt } from "./fakes.ts"
 
@@ -42,6 +43,69 @@ const gated: Record<string, Script> = {
 }
 
 describe("reviewOnce", () => {
+  it.effect("fits the actual Codex and Claude payloads separately when the fallback adds native tool instructions", () =>
+    Effect.gen(function*() {
+      const codex = fakeCli(cliRepo.root, "codex-partial-warning.synthetic.jsonl", 1)
+      const claude = fakeCli(cliRepo.root, "claude-review-success.synthetic.jsonl")
+      const configured = configOf({ ...baseConfig,
+        harnesses: { alpha: { kind: "claude-cli", concurrency: 1, command: claude.bin }, beta: { kind: "codex-cli", concurrency: 1, command: codex.bin } },
+        profiles: { ...baseConfig.profiles, quick: { harness: "beta", model: "codex-model", effort: "high", fallback: "deep" } } })
+      const original = change("README.md")
+      const snapshot = snapshotAt(sha("a"), [original])
+      const plan = planFor(classify(configured, snapshot.changes).lane)
+      if (plan.shape !== "single") throw new Error("the docs lane is single")
+      const instructions = instructionsFor(plan.reviewer, configured.policy, false)
+      const diff = original.diff + "x".repeat(899_999 - (instructions + "\n\n" + packetText(snapshot, null, [])).length)
+      const forge = fakeForge({ head: sha("a"), changes: [{ ...original, diff }] })
+      const { CLAUDE_CODE_OAUTH_TOKEN: _subscription, ...apiEnv } = jobEnv
+      const harness = makeHarness(configured.harnesses, { env: { ...apiEnv, ANTHROPIC_API_KEY: "synthetic-api-key" } })
+      const result = yield* reviewOnce(configured, { ref, triggeredBy: trigger, publish: false, full: false }).pipe(
+        Effect.provide(Layer.mergeAll(forge.layer, Layer.succeed(Harness)(harness))))
+      const first = JSON.parse(readFileSync(codex.capture, "utf8")) as Captured
+      const backup = JSON.parse(readFileSync(claude.capture, "utf8")) as Captured
+      const systemPrompt = backup.files[backup.argv[backup.argv.indexOf("--system-prompt-file") + 1]!]!
+      expect(first.stdin.length).toBe(899_999)
+      expect(first.stdin).toContain(diff)
+      expect(systemPrompt).toContain("## Native file tools")
+      expect(systemPrompt.length + backup.stdin.length).toBeLessThanOrEqual(900_000)
+      expect(backup.stdin).toContain('path "README.md"')
+      expect(result.review.sessions.map((session) => [session.failure, session.patchCoverage])).toEqual([
+        ["incomplete-turn", undefined],
+        ["missing-diff-pages", [{ path: "README.md", characters: diff.length, fetched: false }]]
+      ])
+      expect(result.body).toContain("Codex ended without completing the turn")
+    }))
+
+  it.effect("reports omitted names that differ only by whitespace as distinct paths", () =>
+    Effect.gen(function*() {
+      const diff = "x".repeat(910_000)
+      const changes = ["docs/two words.md", "docs/two  words.md", "docs/two\twords.md"].map((path) => ({ ...change(path), diff }))
+      const forge = fakeForge({ head: sha("a"), changes })
+      const result = yield* run(forge, { reviewer: () => reviewOut() }, { publish: false })
+      expect(result.review.verdict).toBe("BLOCKED")
+      expect(result.body).toContain('`"docs/two\\u0020words.md"`')
+      expect(result.body).toContain('`"docs/two\\u0020\\u0020words.md"`')
+      expect(result.body).toContain('`"docs/two\\twords.md"`')
+    }))
+
+  it.effect("reports unread judge and supervisor patches without blocking covered gates", () =>
+    Effect.gen(function*() {
+      const path = "src/auth/example.ts"
+      const diff = "x".repeat(910_000)
+      const forge = fakeForge({ head: sha("a"), changes: [{ ...change(path), diff }] })
+      const gate: Script = (request) => {
+        recordPatchPage(request.source.patchPages!.journal, { path, oldPath: null, offset: 0, end: 100, total: 100 })
+        return reviewOut()
+      }
+      const result = yield* run(forge, {
+        "b1.gate.design": gate, "b1.gate.correctness": gate, "b2.gate.design": gate, "b2.gate.correctness": gate,
+        "b1.supervisor": keepAll({ added: [] }), "b2.supervisor": keepAll({ added: [] }), judge: keepAll()
+      }, { publish: false })
+      expect(result.review.verdict).toBe("PASS")
+      expect(result.review.sessions.find((session) => session.slot.role === "judge")?.patchCoverage).toEqual([{ path, characters: diff.length, fetched: false }])
+      expect(result.body).toContain("Missing diff pages")
+    }))
+
   it.effect("keeps an oversized initial prompt under 900000 code units and blocks when the session skips its omitted patch", () =>
     Effect.gen(function*() {
       const diff = "+synthetic patch\n".repeat(75_000)

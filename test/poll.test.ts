@@ -36,6 +36,18 @@ const repliesIn = (forge: ReturnType<typeof fakeForge>, discussion: string) => f
 const awards = (forge: ReturnType<typeof fakeForge>) => forge.state.commandNotes.map((n) => `${n.id}:${n.awards.map((a) => a.name).join(",")}`)
 
 describe("heron poll", () => {
+  it.effect("answers with a coverage note when the answerer skips an omitted patch", () =>
+    Effect.gen(function*() {
+      const forge = fakeForge({ head: sha("a"), changes: [{ ...change("src/app.ts"), diff: "x".repeat(910_000) }] })
+      forge.state.commandNotes = [commandNote(301, "@heron what does the handler do?")]
+      const seen: Array<HarnessRequest> = []
+      const lines = yield* poll(forge, { answerer: () => ({ answer: "The handler subscribes." }) }, { onRun: (r) => seen.push(r) })
+      expect(lines[0]?.failed).toBe(false)
+      expect(seen[0]?.prompt).toContain('path "src/app.ts"')
+      expect(repliesIn(forge, "c301")[0]).toContain("The handler subscribes")
+      expect(repliesIn(forge, "c301")[0]).toContain("Missing diff pages for `src/app.ts`")
+    }))
+
   it.effect("limits pending commands to the requested merge request, and polls all merge requests without mr", () =>
     Effect.gen(function*() {
       const forge = fakeForge({ head: sha("a"), changes: [change("src/app.ts")] })
