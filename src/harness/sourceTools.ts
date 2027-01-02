@@ -65,13 +65,20 @@ export const toolContext = (checkout: SourceCheckout, discussions: Discussions) 
     (ctx) => Effect.sync(() => ctx.lsp.close())
   )
 
-/** Repo-relative, forward slashes, no traversal, no pathspec magic. */
-export const repoPath = (raw: string): string => {
+/** Git tree paths are relative and can include punctuation that is special to a pathspec. */
+const literalRepoPath = (raw: string): string => {
   const path = raw.replace(/^(\.\/)+/, "")
-  if (path.startsWith("/") || path.startsWith(":") || path.includes("\\") || path.includes("\0")) {
+  if (path.startsWith("/") || path.includes("\0")) {
     throw fail(`path must be repository-relative: ${raw}`)
   }
   if (path.split("/").includes("..")) throw fail(`path must not contain "..": ${raw}`)
+  return path
+}
+
+/** Other tools take globs or file-system paths. Keep Git pathspec syntax and backslashes out of those inputs. */
+export const repoPath = (raw: string): string => {
+  const path = literalRepoPath(raw)
+  if (path.startsWith(":") || path.includes("\\")) throw fail(`path must be repository-relative: ${raw}`)
   return path
 }
 
@@ -612,8 +619,8 @@ const gitDiff = (ctx: ToolContext, a: Args<typeof diffInput>) =>
     const tracking = ctx.checkout.patchPages
     const from = a.from === "previous" ? tracking?.previous : commitOf(ctx, a.from)
     if (from == null) return yield* fail("previous is only available when a re-review prompt omits patches")
-    const path = a.path ? repoPath(a.path) : null
-    const oldPath = a.oldPath ? repoPath(a.oldPath) : null
+    const path = a.path ? literalRepoPath(a.path) : null
+    const oldPath = a.oldPath ? literalRepoPath(a.oldPath) : null
     if (oldPath !== null && path === null) return yield* fail("oldPath requires path")
     const args = [
       "diff", "--no-ext-diff", "--no-textconv", "--no-color", "--find-renames", ...(a.stat ? ["--stat=200"] : []),

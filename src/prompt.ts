@@ -207,25 +207,24 @@ export type PreparedPrompt =
   | { readonly ok: true; readonly prompt: string; readonly omitted: ReadonlyArray<OmittedPatch>; readonly previous: Sha | null }
   | { readonly ok: false; readonly reason: string }
 
-/** Size the exact instructions and packet, including the separator and any question or synthesis sections. */
-export const preparePrompt = (instructions: string, packet: PromptPacket, tail: ReadonlyArray<string> = []): PreparedPrompt => {
+/** Add the packet and any question or synthesis sections to the backend's fixed prompt size. */
+export const preparePrompt = (overhead: number, packet: PromptPacket, tail: ReadonlyArray<string> = [], requireAll = true): PreparedPrompt => {
   const { before, changes, after, previous } = packet
   const patches = changes.map(changeText)
-  let length = [...before, ...patches, ...after, ...tail].reduce((n, section) => n + section.length + 2, instructions.length)
+  let length = [...before, ...patches, ...after, ...tail].reduce((n, section) => n + section.length + 2, overhead - 2)
   const omitted: Array<OmittedPatch> = []
   if (length <= MAX_SESSION_PROMPT) return { ok: true, prompt: joinSections([...before, ...patches, ...after, ...tail]), omitted, previous }
 
   const from = previous === null ? "base" : "previous"
-  const paging = `Read every patch marked "Patch omitted" using \`git_diff\` with \`from: "${from}", to: "source", pageBy: "characters"\` and the listed \`path\` and \`oldPath\` if present. Start at offset 0. Call again with each returned \`next\` offset until it is null. Heron checks that the tool served every page before accepting your response.`
+  const paging = `${requireAll ? 'Read every patch marked "Patch omitted". Heron checks that the tool served every page before accepting your response.' : 'Read the patches marked "Patch omitted" as needed. Heron reports which patches you fetched in full.'} Use \`git_diff\` with \`from: "${from}", to: "source", pageBy: "characters"\` and the listed \`path\` and \`oldPath\` if present. Start at offset 0. Call again with each returned \`next\` offset until it is null.`
   length += paging.length + 2
-  const largestFirst = changes.map((change, index) => ({ change, index }))
-    .sort((a, b) => b.change.diff.length - a.change.diff.length || a.index - b.index)
-  for (const { change, index } of largestFirst) {
+  const bySavings = changes.map((change, index) => {
     const oldPath = change.oldPath === change.path ? null : change.oldPath
     const patch = { path: change.path, oldPath, characters: change.diff.length }
     const entry = `Patch omitted (${change.status}, ${patch.characters} characters): path ${JSON.stringify(patch.path)}${oldPath === null ? "" : `, oldPath ${JSON.stringify(oldPath)}`}`
-    const saved = patches[index]!.length - entry.length
-    if (saved <= 0) continue
+    return { patch, entry, index, saved: patches[index]!.length - entry.length }
+  }).filter(({ saved }) => saved > 0).sort((a, b) => b.saved - a.saved || a.index - b.index)
+  for (const { patch, entry, index, saved } of bySavings) {
     patches[index] = entry
     omitted.push(patch)
     length -= saved

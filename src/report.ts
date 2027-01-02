@@ -282,8 +282,12 @@ const memoryLine = (memory: MemoryUse | null): ReadonlyArray<string> =>
 const details = (title: string, body: ReadonlyArray<string>): string =>
   `<details>\n<summary>${title}</summary>\n\n${body.join("\n")}\n\n</details>`
 
+/** Escape whitespace before rendering so a Markdown code span cannot collapse distinct Git paths. */
+const patchPath = (path: string): string =>
+  code(/\s/u.test(path) ? JSON.stringify(path).replace(/\s/gu, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`) : path)
+
 const patchCoverageLines = (patches: ReadonlyArray<PatchCoverage>): ReadonlyArray<string> =>
-  patches.map((p) => `- ${p.fetched ? "All diff pages fetched" : "Missing diff pages"} for ${code(p.path)} (${tokens(p.characters)} characters).`)
+  patches.map((p) => `- ${p.fetched ? "All diff pages fetched" : "Missing diff pages"} for ${patchPath(p.path)} (${tokens(p.characters)} characters).`)
 
 /** Said once in every report, so no session lists it as a limitation. */
 export const SCOPE_LINE = "Heron reviews by reading the source and target branches. It does not run tests, the app, a browser or a device."

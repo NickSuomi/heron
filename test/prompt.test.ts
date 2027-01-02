@@ -49,8 +49,8 @@ describe("packetText", () => {
     const rename = { ...change("docs/new.md", "renamed", oldPath), diff: "r".repeat(4_001) }
     const edit = { ...change("docs/edit.md"), diff: "e".repeat(4_000) }
     const snapshot = snapshotAt(sha("c"), [rename, edit])
-    const instructions = "x".repeat(903_400 - packetText(snapshot, null, []).length - 2)
-    const prepared = preparePrompt(instructions, reviewPacket(snapshot, null, []))
+    const overhead = 903_400 - packetText(snapshot, null, []).length
+    const prepared = preparePrompt(overhead, reviewPacket(snapshot, null, []))
     expect(prepared.ok && prepared.omitted.map((patch) => patch.path)).toEqual([edit.path])
   })
 

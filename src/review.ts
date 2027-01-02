@@ -30,6 +30,7 @@ import {
   type UserId
 } from "./domain.ts"
 import { anchorAt, withinDiff } from "./diff.ts"
+import { promptOverhead } from "./harness/promptText.ts"
 import { withPatchPages } from "./patchPages.ts"
 import {
   admits,
@@ -121,69 +122,66 @@ const execute = Effect.fn("execute")(function*(
 
   const run = <S extends Schema.ConstraintDecoder<unknown>>(slot: Slot, schema: S, sections: ReadonlyArray<string> = []) => {
     const instructions = instructionsFor(slot, config.policy, memory !== null, unitsFor(slot))
-    const prepared = preparePrompt(instructions, packet, sections)
-    if (!prepared.ok) return Effect.fail(new SessionFailed({ session: slot.id, reason: prepared.reason }))
+    const requireAll = slot.role === "reviewer" || slot.role === "gate"
     return runSession({
         slot,
         instructions,
-        prompt: prepared.prompt,
         source,
         discussions,
         outputSchema: outputJsonSchema(schema),
         maxTurns: config.limits.maxTurns,
         timeout: config.limits.sessionTimeoutSeconds === null ? null : Duration.seconds(config.limits.sessionTimeoutSeconds)
-      }, (actual, fallback) => withPatchPages(source, prepared, (tracked, coverage) => Effect.gen(function*() {
-        const started = yield* Clock.currentTimeMillis
-        let accounting: HarnessAccounting | undefined
-        let refusedTools: ReadonlyArray<string> | undefined
-        let patchCoverage: ReadonlyArray<PatchCoverage> | undefined
-        return yield* Effect.gen(function*() {
-          const result = yield* harness.run({ ...actual, source: tracked, onAccounting: (current) => { accounting = current } }).pipe(Effect.tapError((e) => Effect.sync(() => { accounting = e.accounting ?? accounting })))
-          accounting = result
-          refusedTools = result.refusedTools
-          if (result.limitWarning !== undefined) warnings.add(result.limitWarning)
-          patchCoverage = coverage()
-          const missing = patchCoverage.filter((patch) => !patch.fetched).length
-          if (missing > 0) {
-            return yield* new SessionFailed({
-              session: slot.id,
-              failure: "missing-diff-pages",
-              reason: `Missing diff pages for ${missing} omitted ${missing === 1 ? "patch" : "patches"}. See REVIEW CHECKS.`
-            })
-          }
-          return yield* Schema.decodeUnknownEffect(schema, { onExcessProperty: "error" })(result.output).pipe(
-            Effect.mapError((e) => {
-              const reason = `output did not match its schema: ${e.message}`
-              return new SessionFailed({
+      }, (actual, fallback) => Effect.suspend(() => {
+        const withPrimaryFailure = (reason: string) => fallback?.kind === "incomplete-turn"
+          ? `${reason}. Before this fallback, profile ${fallback.profile} failed with ${fallback.kind}: ${fallback.detail}`
+          : reason
+        const prepared = preparePrompt(promptOverhead(config.harnesses[actual.slot.profile.harness]!.kind, actual), packet, sections, requireAll)
+        if (!prepared.ok) return Effect.fail(new SessionFailed({ session: slot.id, reason: withPrimaryFailure(prepared.reason) }))
+        return withPatchPages(actual.source, prepared, (tracked, coverage) => Effect.gen(function*() {
+          const started = yield* Clock.currentTimeMillis
+          let accounting: HarnessAccounting | undefined
+          let refusedTools: ReadonlyArray<string> | undefined
+          let patchCoverage: ReadonlyArray<PatchCoverage> | undefined
+          return yield* Effect.gen(function*() {
+            const result = yield* harness.run({ ...actual, prompt: prepared.prompt, source: tracked, onAccounting: (current) => { accounting = current } }).pipe(Effect.tapError((e) => Effect.sync(() => { accounting = e.accounting ?? accounting })))
+            accounting = result
+            refusedTools = result.refusedTools
+            if (result.limitWarning !== undefined) warnings.add(result.limitWarning)
+            patchCoverage = coverage()
+            const missing = patchCoverage.filter((patch) => !patch.fetched).length
+            if (requireAll && missing > 0) {
+              return yield* new SessionFailed({
                 session: slot.id,
-                reason: fallback?.kind === "incomplete-turn"
-                  ? `${reason}. Before this fallback, profile ${fallback.profile} failed with ${fallback.kind}: ${fallback.detail}`
-                  : reason
+                failure: "missing-diff-pages",
+                reason: withPrimaryFailure(`Missing diff pages for ${missing} omitted ${missing === 1 ? "patch" : "patches"}. See REVIEW CHECKS`)
               })
+            }
+            return yield* Schema.decodeUnknownEffect(schema, { onExcessProperty: "error" })(result.output).pipe(
+              Effect.mapError((e) => new SessionFailed({ session: slot.id, reason: withPrimaryFailure(`output did not match its schema: ${e.message}`) }))
+            )
+          }).pipe(Effect.onExit((exit) => Effect.map(Clock.currentTimeMillis, (now) => {
+            const error = Exit.isFailure(exit) ? Cause.findErrorOption(exit.cause) : Option.none()
+            const failure = Exit.isSuccess(exit) ? null
+              : Option.isNone(error) ? "interrupted"
+              : error.value instanceof HarnessError ? error.value.kind
+              : error.value.failure ?? "invalid-output"
+            const patches = patchCoverage ?? coverage()
+            sessions.push({
+              slot: actual.slot,
+              reportedModel: accounting?.reportedModel ?? null,
+              vendorSessionId: accounting?.vendorSessionId ?? null,
+              usage: accounting?.usage ?? noUsage,
+              toolCalls: accounting?.toolCalls ?? null,
+              ...(accounting?.codexSubscription === undefined ? {} : { codexSubscription: accounting.codexSubscription }),
+              durationMs: now - started,
+              failure,
+              ...(fallback === undefined ? {} : { fallback }),
+              ...(refusedTools === undefined ? {} : { refusedTools }),
+              ...(patches.length === 0 ? {} : { patchCoverage: patches })
             })
-          )
-        }).pipe(Effect.onExit((exit) => Effect.map(Clock.currentTimeMillis, (now) => {
-          const error = Exit.isFailure(exit) ? Cause.findErrorOption(exit.cause) : Option.none()
-          const failure = Exit.isSuccess(exit) ? null
-            : Option.isNone(error) ? "interrupted"
-            : error.value instanceof HarnessError ? error.value.kind
-            : error.value.failure ?? "invalid-output"
-          const patches = patchCoverage ?? coverage()
-          sessions.push({
-            slot: actual.slot,
-            reportedModel: accounting?.reportedModel ?? null,
-            vendorSessionId: accounting?.vendorSessionId ?? null,
-            usage: accounting?.usage ?? noUsage,
-            toolCalls: accounting?.toolCalls ?? null,
-            ...(accounting?.codexSubscription === undefined ? {} : { codexSubscription: accounting.codexSubscription }),
-            durationMs: now - started,
-            failure,
-            ...(fallback === undefined ? {} : { fallback }),
-            ...(refusedTools === undefined ? {} : { refusedTools }),
-            ...(patches.length === 0 ? {} : { patchCoverage: patches })
-          })
-        })))
-      })), permits).pipe(Effect.mapError((error) => {
+          })))
+        }))
+      }), permits).pipe(Effect.mapError((error) => {
         if (error instanceof SessionFailed) return error
         if (error.kind === "timeout") {
           // The shared deadline interrupts a running fallback before returning the timeout.

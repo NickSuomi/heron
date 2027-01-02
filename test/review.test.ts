@@ -133,8 +133,10 @@ describe("reviewOnce", () => {
       const available = 899_999 - (instructions + "\n\n" + packetText(snapshot, null, [])).length
       const changes = [{ ...original, diff: original.diff + "x".repeat(available) }]
       const padded = fakeForge({ head: sha("a"), changes })
-      const seen: Array<HarnessRequest> = []
-      const result = yield* run(padded, { reviewer: () => reviewOut() }, { publish: false, onRun: (r) => seen.push(r) })
+      const harness = fakeHarness({ reviewer: () => reviewOut() })
+      const result = yield* reviewOnce(fallbackConfig(), { ref, triggeredBy: trigger, publish: false, full: false }).pipe(
+        Effect.provide(Layer.mergeAll(padded.layer, harness.layer)))
+      const seen = harness.seen
       expect(result.review.verdict).toBe("PASS")
       expect(seen[0]?.instructions).toBe(instructions)
       expect(seen[0]?.prompt).toBe(packetText({ ...snapshot, changes }, null, []))

@@ -2,14 +2,17 @@ import { Clock, Duration, Effect, type Semaphore } from "effect"
 import type { FallbackCause } from "./domain.ts"
 import { HarnessError, type HarnessRequest } from "./ports.ts"
 
+/** The attempt builds its prompt after it learns which backend and profile it will use. */
+type SessionRequest = Omit<HarnessRequest, "prompt">
+
 export const runSession = <A, E, R>(
-  request: HarnessRequest,
-  attempt: (actual: HarnessRequest, fallback?: FallbackCause) => Effect.Effect<A, E, R>,
+  request: SessionRequest,
+  attempt: (actual: SessionRequest, fallback?: FallbackCause) => Effect.Effect<A, E, R>,
   permits?: ReadonlyMap<string, Semaphore.Semaphore>
 ): Effect.Effect<A, E | HarnessError, R> => {
   const { fallback, name, harness } = request.slot.profile
   const { timeout } = request
-  const withPermit = <B, X, Y>(actual: HarnessRequest, effect: Effect.Effect<B, X, Y>) =>
+  const withPermit = <B, X, Y>(actual: SessionRequest, effect: Effect.Effect<B, X, Y>) =>
     permits === undefined ? effect : permits.get(actual.slot.profile.harness)!.withPermit(effect)
   if (fallback === undefined) return withPermit(request, attempt(request))
 
