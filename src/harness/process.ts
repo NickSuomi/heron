@@ -43,6 +43,7 @@ export interface ProcessOutput {
   /** Trailing stderr, when requested. A line cut by the capture limit is discarded. */
   readonly stderrTail?: string
   readonly code: number | null
+  readonly signal: NodeJS.Signals | null
 }
 
 export interface ProcessRun extends ProcessOutput {
@@ -66,7 +67,7 @@ const STDERR_CAP = 16 * 1024
  * Runs a vendor CLI to completion. The child leads its own process group, so interruption (the session timeout in
  * `makeHarness`) kills it together with the MCP server it started.
  */
-export const runProcess = (spec: ProcessSpec, onStdout?: (chunk: string) => void) =>
+export const runProcess = (spec: ProcessSpec, onStdout?: (chunk: string, stop: () => void) => void) =>
   Effect.callback<ProcessOutput, HarnessError>((resume, signal) => {
     const child = spawn(spec.command, [...spec.args], {
       cwd: spec.cwd,
@@ -90,7 +91,7 @@ export const runProcess = (spec: ProcessSpec, onStdout?: (chunk: string) => void
     let closed = false
     child.stdout.setEncoding("utf8").on("data", (chunk: string) => {
       stdout += chunk
-      onStdout?.(chunk)
+      onStdout?.(chunk, killGroup)
     })
     child.stderr.setEncoding("utf8").on("data", (chunk: string) => {
       if (stderr.length < STDERR_CAP) stderr += chunk
@@ -103,7 +104,7 @@ export const runProcess = (spec: ProcessSpec, onStdout?: (chunk: string) => void
     child.stdin.end(spec.stdin)
     child.on("error", (e: NodeJS.ErrnoException) =>
       resume(Effect.fail(new HarnessError({ kind: "vendor", detail: e.code === "ENOENT" ? `${spec.command} not found on PATH` : `cannot start ${spec.command}` }))))
-    child.on("close", (code) => {
+    child.on("close", (code, signalName) => {
       closed = true
       signal.removeEventListener("abort", killGroup)
       killGroup()
@@ -112,7 +113,7 @@ export const runProcess = (spec: ProcessSpec, onStdout?: (chunk: string) => void
         const newline = tail.indexOf("\n")
         tail = (newline === -1 ? "" : tail.slice(newline + 1)) || "[error output truncated]"
       }
-      resume(Effect.succeed({ stdout, stderr, code, ...(spec.keepStderrTail ? { stderrTail: tail } : {}) }))
+      resume(Effect.succeed({ stdout, stderr, code, signal: signalName, ...(spec.keepStderrTail ? { stderrTail: tail } : {}) }))
     })
     return Effect.promise(() => new Promise<void>((resolve) => {
       if (closed) resolve()
@@ -121,12 +122,12 @@ export const runProcess = (spec: ProcessSpec, onStdout?: (chunk: string) => void
   })
 
 /** Runs a vendor CLI that prints JSON lines on stdout. */
-export const runJsonLines = (spec: ProcessSpec, onEvent?: (event: unknown) => void) =>
+export const runJsonLines = (spec: ProcessSpec, stopOnEvent?: (event: unknown) => boolean) =>
   Effect.suspend(() => {
     const events: Array<unknown> = []
     const text: Array<string> = []
     let pending = ""
-    const accept = (line: string) => {
+    const accept = (line: string, stop?: () => void) => {
       if (line.trim() === "") return
       let event: unknown
       try {
@@ -136,12 +137,12 @@ export const runJsonLines = (spec: ProcessSpec, onEvent?: (event: unknown) => vo
         return
       }
       events.push(event)
-      onEvent?.(event)
+      if (stopOnEvent?.(event)) stop?.()
     }
-    return runProcess(spec, (chunk) => {
+    return runProcess(spec, (chunk, stop) => {
       const lines = (pending + chunk).split("\n")
       pending = lines.pop() ?? ""
-      lines.forEach(accept)
+      for (const line of lines) accept(line, stop)
     }).pipe(
       Effect.ensuring(Effect.sync(() => accept(pending))),
       Effect.map((out): ProcessRun => ({ ...out, events, text }))

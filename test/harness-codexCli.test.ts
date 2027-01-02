@@ -33,7 +33,7 @@ describe("codex-cli harness", () => {
       { type: "thread.started", thread_id: "failed-thread" },
       { type: "turn.completed", usage: { input_tokens: 100, output_tokens: 20 } },
       { type: "turn.failed", error: { message: "quota reached" } }
-    ], (s) => s)
+    ])
     expect(failed).toBeInstanceOf(HarnessError)
     expect(failed instanceof HarnessError && failed.accounting).toEqual({
       reportedModel: null, vendorSessionId: "failed-thread", toolCalls: 0,
@@ -246,7 +246,7 @@ describe("codex-cli harness", () => {
     const result = foldCodexEvents([
       { type: "item.completed", item: { type: "agent_message", text: "I can't fulfill this request." } },
       { type: "turn.completed" }
-    ], (text) => text)
+    ])
     expect(result).toBeInstanceOf(HarnessError)
     expect(result instanceof HarnessError && result.kind).toBe("no-output")
   })
