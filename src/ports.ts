@@ -136,7 +136,7 @@ export interface HarnessResult extends HarnessAccounting {
 }
 
 export class HarnessError extends Schema.TaggedError<HarnessError>()("HarnessError", {
-  kind: Schema.Literals(["auth", "quota", "no-output", "tool-violation", "model-mismatch", "timeout", "vendor"]),
+  kind: Schema.Literals(["auth", "quota", "incomplete-turn", "no-output", "tool-violation", "model-mismatch", "timeout", "vendor"]),
   /** Sanitized: never contains environment or token text. */
   detail: Schema.String,
   accounting: Schema.optionalKey(HarnessAccounting)

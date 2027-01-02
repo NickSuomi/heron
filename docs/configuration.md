@@ -85,7 +85,7 @@ A profile is a model choice. Lanes refer to profiles by name.
 | `harness` | string, optional | Harness key. Defaults to `backend`. |
 | `model` | string | Model id passed to the backend unchanged. |
 | `effort` | string | Reasoning effort passed to the backend. For `ai-sdk` it must be one of `xhigh`, `high`, `medium`, `low`, `minimal`, `none`. |
-| `fallback` | string, optional | Another profile to try once when this profile fails with `auth`, `quota`, or `vendor`. |
+| `fallback` | string, optional | Another profile to try once when this profile fails with `auth`, `quota`, `vendor`, or `incomplete-turn`. |
 
 The fallback must exist, resolve to a different harness key, and have no fallback
 of its own. Heron checks every profile after environment overrides, including
@@ -105,11 +105,12 @@ its provider cannot be reached:
 The retry keeps the same session id, role, gates, prompt, instructions and source
 commits. It uses the fallback model and effort and acquires that harness's
 concurrency permit after releasing the primary permit. Questions use the same
-fallback rule as reviews. A timeout, missing or malformed output, tool violation,
-model mismatch, schema failure or interruption never selects a fallback. A failed
-fallback ends the session; there is no third attempt. Its failure reason, in the
-BLOCKED line of a review or the failed reply to a question, names both failures:
-the fallback's, then the primary profile, its harness key, and its failure.
+fallback rule as reviews. Codex reports `incomplete-turn` when its stream ends
+before `turn.completed` with no recognized failure. This retry uses only the
+time left in the original session limit, including any wait for the fallback
+harness. Timeouts, other missing or malformed output, tool violations, model
+mismatches, schema failures and interruptions do not select a fallback. A failed
+fallback ends the session and Heron reports the reasons for both failed attempts.
 
 The report lists both attempts with their actual profile, tokens, vendor-reported
 cost and failure. The fallback row says `fell back from <profile>: <kind> <detail>`.
@@ -235,7 +236,7 @@ Variables with the config key `none` are read directly and are not part of the c
 | `HERON_PROFILE_*_HARNESS` | `profiles.*.harness` | string | Harness key of one profile. |
 | `HERON_PROFILE_*_MODEL` | `profiles.*.model` | string | Model of one profile. |
 | `HERON_PROFILE_*_EFFORT` | `profiles.*.effort` | string | Reasoning effort of one profile. |
-| `HERON_PROFILE_*_FALLBACK` | `profiles.*.fallback` | string | Terminal fallback profile on another harness key, used once for auth, quota or vendor failures. |
+| `HERON_PROFILE_*_FALLBACK` | `profiles.*.fallback` | string | Terminal fallback profile on another harness key, used once for auth, quota, vendor or a silent end to a Codex turn. |
 | `HERON_HARNESS_*_CONCURRENCY` | `harnesses.*.concurrency` | int | Parallel sessions on one harness. |
 | `HERON_HARNESS_*_COMMAND` | `harnesses.*.command` | string | Vendor CLI path for a claude-cli or codex-cli harness. |
 | `HERON_HARNESS_*_BASE_URL` | `harnesses.*.baseUrl` | string | API base URL for an ai-sdk harness. |

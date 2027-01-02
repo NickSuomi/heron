@@ -133,7 +133,15 @@ const execute = Effect.fn("execute")(function*(
           refusedTools = result.refusedTools
           if (result.limitWarning !== undefined) warnings.add(result.limitWarning)
           return yield* Schema.decodeUnknownEffect(schema, { onExcessProperty: "error" })(result.output).pipe(
-            Effect.mapError((e) => new SessionFailed({ session: slot.id, reason: `output did not match its schema: ${e.message}` }))
+            Effect.mapError((e) => {
+              const reason = `output did not match its schema: ${e.message}`
+              return new SessionFailed({
+                session: slot.id,
+                reason: fallback?.kind === "incomplete-turn"
+                  ? `${reason}. Before this fallback, profile ${fallback.profile} failed with ${fallback.kind}: ${fallback.detail}`
+                  : reason
+              })
+            })
           )
         }).pipe(Effect.onExit((exit) => Effect.map(Clock.currentTimeMillis, (now) => {
           const error = Exit.isFailure(exit) ? Cause.findErrorOption(exit.cause) : Option.none()

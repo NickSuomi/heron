@@ -188,11 +188,20 @@ describe("codex-cli harness", () => {
       expect([error.kind, error.detail.startsWith("unexpected status 401 Unauthorized")]).toEqual(["auth", true])
     }))
 
-  it.effect("keeps a partial stream with an ordinary stderr warning as no-output", () =>
+  it.effect("classifies a partial stream with an ordinary stderr warning as an incomplete turn", () =>
     Effect.gen(function*() {
       const error = yield* Effect.flip(run("codex-partial-warning.synthetic.jsonl", { code: 1 }).effect)
-      expect(error.kind).toBe("no-output")
+      expect(error.kind).toBe("incomplete-turn")
     }))
+
+  it("keeps a completed response with a refusal as no-output", () => {
+    const result = foldCodexEvents([
+      { type: "item.completed", item: { type: "agent_message", text: "I can't fulfill this request." } },
+      { type: "turn.completed" }
+    ], (text) => text)
+    expect(result).toBeInstanceOf(HarnessError)
+    expect(result instanceof HarnessError && result.kind).toBe("no-output")
+  })
 
   it.effect("reports a nonzero partial stream with connection refused on stderr as vendor", () =>
     Effect.gen(function*() {
