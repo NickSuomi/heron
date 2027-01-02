@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, it } from "@effect/vitest"
-import { Effect, Fiber, Layer } from "effect"
+import { Clock, Effect, Fiber, Layer } from "effect"
 import { TestClock } from "effect/testing"
 import type { DiscussionId, NoteId, Review, UserId } from "../src/domain.ts"
 import { ForgeError, Harness, HarnessError, type HarnessRequest } from "../src/ports.ts"
@@ -112,8 +112,39 @@ describe("reviewOnce", () => {
       expect(seen).toEqual(["quick", "deep"])
       expect(result.review.verdict).toBe("BLOCKED")
       expect(result.review.outcome).toMatchObject({ kind: "incomplete", reason: expect.stringMatching(/^timeout: .*Codex ended without completing the turn$/) })
-      expect(result.review.sessions.map((session) => session.durationMs)).toEqual([6000, 4000])
+      expect(result.review.sessions.map((session) => [session.durationMs, session.failure])).toEqual([[6000, "incomplete-turn"], [4000, "timeout"]])
       expect(result.body).toContain("fell back from quick")
+    }))
+
+  it.effect("starts the Codex budget after acquiring the primary permit", () =>
+    Effect.gen(function*() {
+      const configured = configOf({ ...baseConfig, limits: { sessionTimeoutSeconds: 10 },
+        harnesses: { alpha: { kind: "claude-cli", concurrency: 1 }, beta: { kind: "codex-cli", concurrency: 1 } },
+        profiles: { ...baseConfig.profiles, quick: { harness: "beta", model: "codex-model", effort: "high", fallback: "deep" } } })
+      const forge = fakeForge({ head: sha("a"), changes: [change("src/app.ts")] })
+      const starts: Array<readonly [string, string, number]> = []
+      const harness = yield* Harness.pipe(Effect.provide(fakeHarness({
+        "gate.design": () => reviewOut(),
+        "gate.correctness": (request) => request.slot.profile.name === "quick"
+          ? new HarnessError({ kind: "incomplete-turn", detail: "Codex ended without completing the turn" })
+          : reviewOut(),
+        supervisor: keepAll({ added: [] })
+      }).layer))
+      const timed = Layer.succeed(Harness)({ run: (request) => Effect.gen(function*() {
+        const { id, profile } = request.slot
+        starts.push([id, profile.name, yield* Clock.currentTimeMillis])
+        if (id === "gate.design") yield* Effect.sleep("8 seconds")
+        if (id === "gate.correctness") yield* Effect.sleep(profile.name === "quick" ? "6 seconds" : "2 seconds")
+        return yield* harness.run(request)
+      }) })
+      const fiber = yield* Effect.forkChild(reviewOnce(configured, { ref, triggeredBy: trigger, publish: false, full: false }).pipe(
+        Effect.provide(Layer.mergeAll(forge.layer, timed))))
+      yield* TestClock.adjust("18 seconds")
+      const result = yield* Fiber.join(fiber)
+      expect(result.review.verdict).toBe("PASS")
+      expect(starts.filter(([id]) => id !== "supervisor")).toEqual([
+        ["gate.design", "quick", 0], ["gate.correctness", "quick", 8000], ["gate.correctness", "deep", 14000]
+      ])
     }))
 
   it.effect("passes a Claude fallback whose call to a never-offered tool Claude Code refused, and names the tool in the report", () =>

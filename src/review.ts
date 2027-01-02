@@ -159,9 +159,16 @@ const execute = Effect.fn("execute")(function*(
             ...(refusedTools === undefined ? {} : { refusedTools })
           })
         })))
-      }).pipe(permits.get(actual.slot.profile.harness)!.withPermits(1))).pipe(
-        Effect.mapError((e) => e instanceof SessionFailed ? e : new SessionFailed({ session: slot.id, reason: e.message }))
-      )
+      }), permits).pipe(Effect.mapError((error) => {
+        if (error instanceof SessionFailed) return error
+        if (error.kind === "timeout") {
+          // The shared deadline interrupts a running fallback before returning the timeout.
+          const index = sessions.findIndex((session) =>
+            session.slot.id === slot.id && session.fallback?.kind === "incomplete-turn" && session.failure === "interrupted")
+          if (index >= 0) sessions[index] = { ...sessions[index]!, failure: "timeout" }
+        }
+        return new SessionFailed({ session: slot.id, reason: error.message })
+      }))
 
   const rulingsOf = (inputs: ReadonlyArray<Finding>, out: Parameters<typeof applySynthesis>[1], slot: Slot): ReadonlyArray<Ruling> =>
     out.decisions.map((d) => ({ by: slot.id, finding: inputs.find((f) => f.id === d.id)!, ruling: d.ruling, reason: d.reason }))

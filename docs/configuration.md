@@ -107,10 +107,11 @@ commits. It uses the fallback model and effort and acquires that harness's
 concurrency permit after releasing the primary permit. Questions use the same
 fallback rule as reviews. Codex reports `incomplete-turn` when its stream ends
 before `turn.completed` with no recognized failure. This retry uses only the
-time left in the original session limit, including any wait for the fallback
-harness. Timeouts, other missing or malformed output, tool violations, model
-mismatches, schema failures and interruptions do not select a fallback. A failed
-fallback ends the session and Heron reports the reasons for both failed attempts.
+time left in the original session limit. The limit starts after the primary
+gets its concurrency permit and includes any wait for the fallback permit.
+Timeouts, other missing or malformed output, tool violations, model mismatches,
+schema failures and interruptions do not select a fallback. A failed fallback
+ends the session and Heron reports the reasons for both failed attempts.
 
 The report lists both attempts with their actual profile, tokens, vendor-reported
 cost and failure. The fallback row says `fell back from <profile>: <kind> <detail>`.
